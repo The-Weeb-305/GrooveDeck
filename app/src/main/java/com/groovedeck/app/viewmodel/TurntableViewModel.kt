@@ -10,7 +10,9 @@ import com.groovedeck.app.audio.NeedleDropSfx
 import com.groovedeck.app.audio.TurntablePhysics
 import com.groovedeck.app.audio.VinylAudioEngine
 import com.groovedeck.app.lyrics.LyricsClient
+import com.groovedeck.app.media.DeckMediaSessionController
 import com.groovedeck.app.model.AppScreen
+import com.groovedeck.app.model.DeckHandedness
 import com.groovedeck.app.model.DeckSettings
 import com.groovedeck.app.model.DemoCatalog
 import com.groovedeck.app.model.DemoSynthStyle
@@ -33,6 +35,7 @@ import com.groovedeck.app.model.VinylTrack
 import com.groovedeck.app.spotify.SpotifyApiClient
 import com.groovedeck.app.spotify.SpotifyAuthManager
 import com.groovedeck.app.spotify.SpotifyPlaybackSnapshot
+import com.groovedeck.app.stats.SpinLogManager
 import com.groovedeck.app.ui.theme.AlbumColorExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,16 +58,33 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     private val authManager = SpotifyAuthManager(application)
     private val spotifyApi = SpotifyApiClient(authManager)
     private val lyricsClient = LyricsClient()
+    private val spinLogManager = SpinLogManager(application)
     private val uiPrefs = application.getSharedPreferences("groovedeck_ui_prefs", Context.MODE_PRIVATE)
     private val inflightColorUrls = ConcurrentHashMap.newKeySet<String>()
 
     private val _uiState = MutableStateFlow(
         TurntableUiState(
             spotifyClientId = authManager.getClientId(),
-            settings = loadDeckSettings()
+            settings = loadDeckSettings(),
+            spinLog = spinLogManager.getSummary()
         )
     )
     val uiState: StateFlow<TurntableUiState> = _uiState.asStateFlow()
+
+    private val mediaSessionController = DeckMediaSessionController(
+        context = application,
+        scope = viewModelScope,
+        onTogglePlayPause = { toggleMotorAndPlay() },
+        onPlayRequested = {
+            if (!_uiState.value.isActivelyPlaying) toggleMotorAndPlay()
+        },
+        onPauseRequested = {
+            if (_uiState.value.isActivelyPlaying) toggleMotorAndPlay()
+        },
+        onSkipNext = { skipNextTrack() },
+        onSkipPrevious = { skipPreviousTrack() },
+        onSeekToMs = { pos -> seekToPositionMs(pos, commitRemote = true) }
+    )
 
     private var spotifyPollJob: Job? = null
     private var spotifySyncBurstJob: Job? = null
@@ -74,6 +94,8 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     private var sleepTimerJob: Job? = null
     private var lastScratchTouchTimeNs: Long = 0L
     private var lastTrackEndSpotifySyncMs: Long = 0L
+    private var pendingSpinListenMs: Long = 0L
+    private var lastCountedSpinAlbumId: String? = null
 
     init {
         audioEngine.start()
@@ -103,6 +125,13 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }.getOrDefault(PlinthSurface.MINIMAL_MATTE)
 
+        val handedness = runCatching {
+            DeckHandedness.valueOf(
+                uiPrefs.getString("deck_handedness", DeckHandedness.TURNTABLE_LEFT.name)
+                    ?: DeckHandedness.TURNTABLE_LEFT.name
+            )
+        }.getOrDefault(DeckHandedness.TURNTABLE_LEFT)
+
         val clock = runCatching {
             DeskClockMode.valueOf(
                 uiPrefs.getString("desk_clock_mode", DeskClockMode.HOURS_12.name)
@@ -121,6 +150,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             themeMode = theme,
             vinylStyle = vinyl,
             plinthSurface = plinth,
+            deckHandedness = handedness,
             hideDemoTracks = uiPrefs.getBoolean("hide_demo_tracks", false),
             keepScreenAwake = uiPrefs.getBoolean("keep_screen_awake", true),
             immersiveFullScreen = uiPrefs.getBoolean("immersive_full_screen", true),
@@ -139,6 +169,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("theme_mode", settings.themeMode.name)
             .putString("vinyl_style", settings.vinylStyle.name)
             .putString("plinth_surface", settings.plinthSurface.name)
+            .putString("deck_handedness", settings.deckHandedness.name)
             .putBoolean("hide_demo_tracks", settings.hideDemoTracks)
             .putBoolean("keep_screen_awake", settings.keepScreenAwake)
             .putBoolean("immersive_full_screen", settings.immersiveFullScreen)
@@ -173,6 +204,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     fun setThemeMode(mode: ThemeMode) = updateSettings { it.copy(themeMode = mode) }
     fun setVinylStyle(style: VinylStyle) = updateSettings { it.copy(vinylStyle = style) }
     fun setPlinthSurface(surface: PlinthSurface) = updateSettings { it.copy(plinthSurface = surface) }
+    fun setDeckHandedness(handedness: DeckHandedness) = updateSettings { it.copy(deckHandedness = handedness) }
     fun setHideDemoTracks(hide: Boolean) = updateSettings { it.copy(hideDemoTracks = hide) }
     fun setKeepScreenAwake(enabled: Boolean) = updateSettings { it.copy(keepScreenAwake = enabled) }
     fun setImmersiveFullScreen(enabled: Boolean) = updateSettings { it.copy(immersiveFullScreen = enabled) }
@@ -183,6 +215,29 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     fun setSpinSpeedFeel(feel: SpinSpeedFeel) = updateSettings { it.copy(spinSpeedFeel = feel) }
     fun setAutoLockVinylOnPlay(enabled: Boolean) = updateSettings { it.copy(autoLockVinylOnPlay = enabled) }
     fun setNightDeskDimmer(enabled: Boolean) = updateSettings { it.copy(nightDeskDimmer = enabled) }
+
+    fun resetSpinLog() {
+        pendingSpinListenMs = 0L
+        lastCountedSpinAlbumId = null
+        val cleared = spinLogManager.resetAll()
+        _uiState.update { it.copy(spinLog = cleared) }
+        showToast("Spin Log cleared.")
+    }
+
+    private fun flushPendingSpinListenTime() {
+        val ms = pendingSpinListenMs
+        if (ms <= 0L) return
+        pendingSpinListenMs = 0L
+        val album = _uiState.value.selectedAlbum
+        val summary = spinLogManager.addListeningDurationMs(
+            albumId = album.id,
+            title = album.title,
+            artist = album.artist,
+            deltaMs = ms,
+            persistNow = true
+        )
+        _uiState.update { it.copy(spinLog = summary) }
+    }
 
     // --- Vinyl Lock & Synced Lyrics ---
 
@@ -455,6 +510,26 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                     current.selectedAlbum.tracks.getOrNull(nextTrackIndex)?.durationMs ?: trackDuration
                 }
 
+                // Accumulate active listening time for the Minimal Spin Log
+                val activelySpinningNow = nextMotorOn && nextTonearmDown && !current.isScratching && !current.isDraggingTonearm
+                if (activelySpinningNow) {
+                    if (lastCountedSpinAlbumId != current.selectedAlbum.id) {
+                        lastCountedSpinAlbumId = current.selectedAlbum.id
+                        val spinSummary = spinLogManager.recordAlbumSpin(
+                            albumId = current.selectedAlbum.id,
+                            title = current.selectedAlbum.title,
+                            artist = current.selectedAlbum.artist
+                        )
+                        _uiState.update { it.copy(spinLog = spinSummary) }
+                    }
+                    pendingSpinListenMs += (dt * 1000f).toLong().coerceAtLeast(1L)
+                    if (pendingSpinListenMs >= 10_000L) {
+                        flushPendingSpinListenTime()
+                    }
+                } else if (pendingSpinListenMs > 0L) {
+                    flushPendingSpinListenTime()
+                }
+
                 _uiState.update { state ->
                     state.copy(
                         currentTrackIndex = nextTrackIndex,
@@ -472,6 +547,17 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                         sleepTimerRemainingMs = nextSleepRemaining
                     )
                 }
+
+                val postSnap = _uiState.value
+                mediaSessionController.syncState(
+                    hasActiveSession = postSnap.hasActiveDeckSession,
+                    album = postSnap.selectedAlbum,
+                    track = postSnap.currentTrack,
+                    isPlaying = postSnap.isActivelyPlaying,
+                    positionMs = postSnap.positionMs,
+                    durationMs = postSnap.durationMs,
+                    accentArgb = postSnap.resolveAccentArgb(postSnap.selectedAlbum)
+                )
 
                 if (didChangeTrackInLoop) {
                     refreshUpNextQueue()
@@ -630,11 +716,19 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openTurntableForAlbum(album: VinylAlbum) {
+        flushPendingSpinListenTime()
         requestAlbumColors(album)
         val prevState = _uiState.value
         val targetSource = if (album.isDemo) PlaybackSource.DEMO_ENGINE else PlaybackSource.SPOTIFY_CONNECT
         val isSameAlbum = prevState.selectedAlbum.id == album.id && prevState.hasActiveDeckSession
         val needsFetch = needsTrackFetch(album)
+
+        val updatedSpinLog = if (!isSameAlbum) {
+            lastCountedSpinAlbumId = album.id
+            spinLogManager.recordAlbumSpin(album.id, album.title, album.artist)
+        } else {
+            prevState.spinLog
+        }
 
         val resolvedStartIdx = when {
             isSameAlbum -> prevState.currentTrackIndex
@@ -666,7 +760,8 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                 grooveProgress = initialGroove,
                 isMotorOn = motorOn,
                 isTonearmOnRecord = armDown,
-                isVinylLocked = autoLock
+                isVinylLocked = autoLock,
+                spinLog = updatedSpinLog
             )
         }
 
@@ -1419,6 +1514,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     // --- Spotify Auth & Library ---
 
     fun openSettings() {
+        flushPendingSpinListenTime()
         _uiState.update { it.copy(showSettingsDialog = true) }
         if (_uiState.value.spotifyState is SpotifyConnectionState.Connected) {
             refreshSpotifyDevices()
@@ -1844,6 +1940,9 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        flushPendingSpinListenTime()
+        spinLogManager.flush()
+        mediaSessionController.release()
         spotifyPollJob?.cancel()
         spotifySyncBurstJob?.cancel()
         lyricsFetchJob?.cancel()

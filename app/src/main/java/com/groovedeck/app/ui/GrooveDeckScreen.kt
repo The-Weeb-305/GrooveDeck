@@ -183,7 +183,7 @@ fun GrooveDeckScreen(
                 exit = fadeOut(tween(220)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 64.dp)
+                    .padding(top = if (state.activeScreen == AppScreen.TURNTABLE) 20.dp else 72.dp)
                     .zIndex(300f)
             ) {
                 state.statusToast?.let { toastText ->
@@ -208,12 +208,14 @@ fun GrooveDeckScreen(
                 SpotifySettingsDialog(
                     currentClientId = state.spotifyClientId,
                     settings = state.settings,
+                    spinLog = state.spinLog,
                     accentColor = activeAccentColor,
                     selectedDeviceId = state.selectedDeviceId,
                     spotifyState = state.spotifyState,
                     onSelectThemeMode = viewModel::setThemeMode,
                     onSelectVinylStyle = viewModel::setVinylStyle,
                     onSelectPlinthSurface = viewModel::setPlinthSurface,
+                    onSelectDeckHandedness = viewModel::setDeckHandedness,
                     onSelectSpinSpeedFeel = viewModel::setSpinSpeedFeel,
                     onSelectDeskClockMode = viewModel::setDeskClockMode,
                     onToggleHideDemoTracks = viewModel::setHideDemoTracks,
@@ -224,6 +226,7 @@ fun GrooveDeckScreen(
                     onToggleAutoPlayOnLoad = viewModel::setAutoPlayOnLoad,
                     onToggleAutoLockVinyl = viewModel::setAutoLockVinylOnPlay,
                     onToggleNightDeskDimmer = viewModel::setNightDeskDimmer,
+                    onResetSpinLog = viewModel::resetSpinLog,
                     onSelectDevice = viewModel::selectSpotifyDevice,
                     onRefreshDevices = viewModel::refreshSpotifyDevices,
                     onWakeThisDevice = { viewModel.wakeSpotifyOnThisDevice(context) },

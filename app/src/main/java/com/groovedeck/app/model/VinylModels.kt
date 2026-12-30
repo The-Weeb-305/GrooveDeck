@@ -68,6 +68,11 @@ enum class SpinSpeedFeel(val label: String, val visualMultiplier: Float) {
     SLOW_DRIFT("Slow Drift", 0.36f)
 }
 
+enum class DeckHandedness(val label: String) {
+    TURNTABLE_LEFT("Deck Left"),
+    TURNTABLE_RIGHT("Deck Right")
+}
+
 enum class SleepTimerOption(val label: String, val durationMs: Long) {
     OFF("Off", 0L),
     MIN_15("15m", 15 * 60_000L),
@@ -86,6 +91,7 @@ data class DeckSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val vinylStyle: VinylStyle = VinylStyle.PICTURE_DISC,
     val plinthSurface: PlinthSurface = PlinthSurface.MINIMAL_MATTE,
+    val deckHandedness: DeckHandedness = DeckHandedness.TURNTABLE_LEFT,
     val hideDemoTracks: Boolean = false,
     val keepScreenAwake: Boolean = true,
     val immersiveFullScreen: Boolean = true,
@@ -216,6 +222,7 @@ data class TurntableUiState(
     val isSearchingSpotify: Boolean = false,
     val remoteSearchResults: List<VinylAlbum> = emptyList(),
     val extractedColorsByUrl: Map<String, Pair<Long, Long>> = emptyMap(),
+    val spinLog: com.groovedeck.app.stats.SpinLogSummary = com.groovedeck.app.stats.SpinLogSummary(),
     val randomSpinNonce: Int = 0
 ) {
     val themeMode: ThemeMode get() = settings.themeMode

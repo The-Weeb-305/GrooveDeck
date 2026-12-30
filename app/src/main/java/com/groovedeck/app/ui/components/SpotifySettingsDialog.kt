@@ -45,8 +45,10 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.groovedeck.app.model.DeckHandedness
 import com.groovedeck.app.model.DeckSettings
 import com.groovedeck.app.model.DeskClockMode
 import com.groovedeck.app.model.PlinthSurface
@@ -55,6 +57,8 @@ import com.groovedeck.app.model.SpotifyConnectionState
 import com.groovedeck.app.model.ThemeMode
 import com.groovedeck.app.model.VinylStyle
 import com.groovedeck.app.spotify.SpotifyAuthManager
+import com.groovedeck.app.stats.SpinLogLogic
+import com.groovedeck.app.stats.SpinLogSummary
 import com.groovedeck.app.ui.theme.GrooveColors
 import com.groovedeck.app.ui.theme.LocalGroovePalette
 
@@ -62,12 +66,14 @@ import com.groovedeck.app.ui.theme.LocalGroovePalette
 fun SpotifySettingsDialog(
     currentClientId: String,
     settings: DeckSettings,
+    spinLog: SpinLogSummary,
     accentColor: Color,
     selectedDeviceId: String?,
     spotifyState: SpotifyConnectionState,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectVinylStyle: (VinylStyle) -> Unit,
     onSelectPlinthSurface: (PlinthSurface) -> Unit,
+    onSelectDeckHandedness: (DeckHandedness) -> Unit,
     onSelectSpinSpeedFeel: (SpinSpeedFeel) -> Unit,
     onSelectDeskClockMode: (DeskClockMode) -> Unit,
     onToggleHideDemoTracks: (Boolean) -> Unit,
@@ -78,6 +84,7 @@ fun SpotifySettingsDialog(
     onToggleAutoPlayOnLoad: (Boolean) -> Unit,
     onToggleAutoLockVinyl: (Boolean) -> Unit,
     onToggleNightDeskDimmer: (Boolean) -> Unit,
+    onResetSpinLog: () -> Unit,
     onSelectDevice: (String) -> Unit,
     onRefreshDevices: () -> Unit,
     onWakeThisDevice: () -> Unit,
@@ -212,7 +219,18 @@ fun SpotifySettingsDialog(
                     onSelect = onSelectPlinthSurface
                 )
 
-                // 4. Spin Speed Feel (Realistic vs Slow Aesthetic Drift)
+                // 4. Left / Right Turntable Layout Side
+                SettingsSectionHeader("TURNTABLE DESK SIDE (LANDSCAPE)")
+                SegmentedChoiceRow(
+                    items = DeckHandedness.entries,
+                    selected = settings.deckHandedness,
+                    labelOf = { it.label },
+                    accentColor = accentColor,
+                    onAccentText = onAccentText,
+                    onSelect = onSelectDeckHandedness
+                )
+
+                // 5. Spin Speed Feel (Realistic vs Slow Aesthetic Drift)
                 SettingsSectionHeader("PLATTER SPIN FEEL")
                 SegmentedChoiceRow(
                     items = SpinSpeedFeel.entries,
@@ -223,7 +241,7 @@ fun SpotifySettingsDialog(
                     onSelect = onSelectSpinSpeedFeel
                 )
 
-                // 5. Idle Desk Clock (Off / 12h / 24h)
+                // 6. Idle Desk Clock (Off / 12h / 24h)
                 SettingsSectionHeader("IDLE DESK CLOCK")
                 SegmentedChoiceRow(
                     items = DeskClockMode.entries,
@@ -236,7 +254,16 @@ fun SpotifySettingsDialog(
 
                 HorizontalDivider(color = palette.borderSubtle)
 
-                // 6. Tactile, Display & Library Switch Toggles
+                // 7. Minimal Spin Log Card
+                MinimalSpinLogCard(
+                    spinLog = spinLog,
+                    accentColor = accentColor,
+                    onReset = onResetSpinLog
+                )
+
+                HorizontalDivider(color = palette.borderSubtle)
+
+                // 8. Tactile, Display & Library Switch Toggles
                 SettingsSectionHeader("TURNTABLE & LIBRARY OPTIONS")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsToggleRow(
@@ -630,5 +657,138 @@ private fun SettingsToggleRow(
                 uncheckedBorderColor = palette.borderStrong
             )
         )
+    }
+}
+
+@Composable
+private fun MinimalSpinLogCard(
+    spinLog: SpinLogSummary,
+    accentColor: Color,
+    onReset: () -> Unit
+) {
+    val palette = LocalGroovePalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SettingsSectionHeader("MINIMAL SPIN LOG")
+            if (spinLog.totalSpins > 0 || spinLog.totalListenMs > 0L) {
+                Text(
+                    text = "RESET",
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.clickable(onClick = onReset)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surfacePill)
+                .border(1.dp, accentColor.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "RECORDS SPUN",
+                        color = palette.textMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = "${spinLog.totalSpins} LPs",
+                        color = accentColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "NEEDLE TIME",
+                        color = palette.textMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = SpinLogLogic.formatListeningTime(spinLog.totalListenMs),
+                        color = palette.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                }
+            }
+
+            if (spinLog.topRecords.isNotEmpty()) {
+                HorizontalDivider(color = palette.borderSubtle)
+                Text(
+                    text = "MOST-SPUN RECORDS",
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.8.sp
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    spinLog.topRecords.forEachIndexed { idx, rec ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "#${idx + 1}",
+                                    color = accentColor,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = if (rec.artist.isNotBlank()) "${rec.title} — ${rec.artist}" else rec.title,
+                                    color = palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "×${rec.spinCount}",
+                                color = palette.textSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

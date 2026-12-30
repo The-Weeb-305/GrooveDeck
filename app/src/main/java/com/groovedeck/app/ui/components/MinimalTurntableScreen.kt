@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,10 +103,12 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -121,6 +125,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.groovedeck.app.audio.TurntablePhysics
 import com.groovedeck.app.lyrics.LrcParser
 import com.groovedeck.app.lyrics.SongLyrics
+import com.groovedeck.app.model.DeckHandedness
 import com.groovedeck.app.model.DeskClockMode
 import com.groovedeck.app.model.LyricsUiState
 import com.groovedeck.app.model.PlaybackSource
@@ -149,10 +154,11 @@ import kotlin.math.sin
 
 /**
  * Screen 2 — Scratchify Minimalist Turntable & Immersive Desk Display:
- * - Full Album Theme: dynamic extracted cover colors tint glow, sliders, active pills, VU bars & tonearm ring
- * - Vinyl Lock + Clear Acrylic Dust-Cover sheen (locks platter & tonearm against accidental bumps)
- * - Right-side "Now Spinning" Mini Sleeve Stand that flips 180° into live Time-Synced Lyrics (tap line to seek)
- * - Night-Desk Idle Dimmer, Desk Clock, Plinth Finishes, Sleep Timer & Live Queue drawer
+ * - Guaranteed non-overlapping split between the Turntable Deck Zone and Companion Panel Zone
+ * - Supports Left / Right Deck Layout Flip (Deck Left vs Deck Right) for desk cable/stand setups
+ * - Swipe left/right across the Now Playing track title block to skip Next / Previous effortlessly
+ * - Vinyl Lock + Clear Acrylic Dust-Cover sheen (protects platter & tonearm against accidental bumps)
+ * - "Now Spinning" Mini Sleeve Stand that flips 180° into live Time-Synced Lyrics (tap line to seek)
  */
 @Composable
 fun MinimalTurntableScreen(
@@ -199,6 +205,7 @@ fun MinimalTurntableScreen(
     val immersive = state.settings.immersiveFullScreen
     val deskClockMode = state.settings.deskClockMode
     val nightDimmerEnabled = state.settings.nightDeskDimmer
+    val hapticsEnabled = state.settings.hapticsEnabled
 
     // 1. Configurable Keep Screen Awake + Immersive Full-Screen Mode while on the Turntable
     DisposableEffect(view, context, keepAwake, immersive) {
@@ -329,7 +336,6 @@ fun MinimalTurntableScreen(
         TurntablePhysics.trackGrooveBoundaries(album)
     }
 
-    // Precision tonearm angles: Resting +4 deg -> Outer groove -18 deg -> Inner groove -47 deg
     val targetArmAngle = if (!state.isTonearmOnRecord) {
         4f
     } else {
@@ -355,7 +361,6 @@ fun MinimalTurntableScreen(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
-            // Any touch anywhere wakes Desk Mode & Night Dimmer cleanly without consuming child gestures
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -369,30 +374,87 @@ fun MinimalTurntableScreen(
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         val isLandscapeWide = maxWidth >= 720.dp
+        val isDeckOnRight = isLandscapeWide &&
+            state.settings.deckHandedness == DeckHandedness.TURNTABLE_RIGHT
 
-        val vinylRadiusPx = if (isLandscapeWide) {
-            minOf(heightPx * 0.44f, widthPx * 0.315f).coerceAtLeast(140f)
+        // Companion Panel & Guaranteed Non-Overlapping Turntable Deck Geometry
+        val companionWidthDp = if (isLandscapeWide) {
+            (maxWidth * 0.31f).coerceIn(248.dp, 368.dp)
         } else {
-            minOf(widthPx * 0.42f, heightPx * 0.30f).coerceAtLeast(120f)
+            (maxWidth - 48.dp).coerceAtLeast(200.dp)
         }
-        val vinylCenter = if (isLandscapeWide) {
-            Offset(x = widthPx * 0.325f, y = heightPx * 0.50f)
+        val companionMarginDp = 28.dp
+        val zoneGapDp = 26.dp
+        val deckOuterMarginDp = 20.dp
+
+        val vinylRadiusPx: Float
+        val vinylCenter: Offset
+        val pivotCenter: Offset
+
+        if (isLandscapeWide) {
+            val companionWidthPx = with(density) { companionWidthDp.toPx() }
+            val companionMarginPx = with(density) { companionMarginDp.toPx() }
+            val zoneGapPx = with(density) { zoneGapDp.toPx() }
+            val deckOuterMarginPx = with(density) { deckOuterMarginDp.toPx() }
+            val pivotPadPx = with(density) { 48.dp.toPx() }
+            val topChromeClearPx = with(density) { 68.dp.toPx() }
+            val bottomClearPx = with(density) { 20.dp.toPx() }
+
+            val deckZoneWidthPx = (widthPx - companionWidthPx - companionMarginPx - zoneGapPx - deckOuterMarginPx)
+                .coerceAtLeast(240f)
+            val deckZoneHeightPx = (heightPx - topChromeClearPx - bottomClearPx)
+                .coerceAtLeast(220f)
+
+            // Plinth + Platter + Tonearm spans (1.14*R left of center) + (1.15*R + 48dp right of center) = 2.29*R + 48dp
+            vinylRadiusPx = minOf(
+                deckZoneHeightPx / 2.24f,
+                (deckZoneWidthPx - pivotPadPx) / 2.29f
+            ).coerceAtLeast(105f)
+
+            val deckZoneLeftPx = if (isDeckOnRight) {
+                companionMarginPx + companionWidthPx + zoneGapPx
+            } else {
+                deckOuterMarginPx
+            }
+
+            vinylCenter = Offset(
+                x = deckZoneLeftPx + vinylRadiusPx * 1.14f,
+                y = topChromeClearPx + deckZoneHeightPx * 0.50f
+            )
+            pivotCenter = Offset(
+                x = vinylCenter.x + vinylRadiusPx * 1.15f,
+                y = (vinylCenter.y + vinylRadiusPx * 0.68f)
+                    .coerceAtMost(heightPx - with(density) { 54.dp.toPx() })
+            )
         } else {
-            Offset(x = widthPx * 0.46f, y = heightPx * 0.52f)
+            // Portrait: reserve top 260dp for corner chrome + NowPlayingMinimalBlock and bottom 88dp for drawer handle
+            val topClearPx = with(density) { 260.dp.toPx() }
+            val bottomClearPx = with(density) { 88.dp.toPx() }
+            val sideMarginPx = with(density) { 18.dp.toPx() }
+            val pivotPadPx = with(density) { 46.dp.toPx() }
+            val availDeckH = (heightPx - topClearPx - bottomClearPx).coerceAtLeast(180f)
+            val availDeckW = (widthPx - sideMarginPx * 2f).coerceAtLeast(200f)
+
+            vinylRadiusPx = minOf(
+                availDeckH / 2.24f,
+                (availDeckW - pivotPadPx) / 2.29f
+            ).coerceAtLeast(92f)
+
+            val totalDeckW = vinylRadiusPx * 2.29f + pivotPadPx
+            val startLeftPx = ((widthPx - totalDeckW) * 0.5f).coerceAtLeast(sideMarginPx)
+
+            vinylCenter = Offset(
+                x = startLeftPx + vinylRadiusPx * 1.14f,
+                y = topClearPx + availDeckH * 0.50f
+            )
+            pivotCenter = Offset(
+                x = vinylCenter.x + vinylRadiusPx * 1.15f,
+                y = (vinylCenter.y + vinylRadiusPx * 0.68f)
+                    .coerceAtMost(heightPx - with(density) { 96.dp.toPx() })
+            )
         }
+
         val innerSpindleLimitPx = vinylRadiusPx * 0.24f
-
-        val pivotCenter = if (isLandscapeWide) {
-            Offset(
-                x = (vinylCenter.x + vinylRadiusPx * 1.15f).coerceAtMost(widthPx - with(density) { 80.dp.toPx() }),
-                y = (vinylCenter.y + vinylRadiusPx * 0.68f).coerceAtMost(heightPx - with(density) { 64.dp.toPx() })
-            )
-        } else {
-            Offset(
-                x = (widthPx - with(density) { 66.dp.toPx() }),
-                y = (vinylCenter.y + vinylRadiusPx * 0.84f).coerceAtMost(heightPx - with(density) { 116.dp.toPx() })
-            )
-        }
         val armLengthPx = vinylRadiusPx * 1.12f
 
         // 1. Dynamic Album Ambient Glow + Plinth Surface Backdrop
@@ -421,11 +483,14 @@ fun MinimalTurntableScreen(
             )
         }
 
-        // 2. Interactive Vinyl & Blocky Tonearm Stage (protected when Vinyl Lock / Dust Cover is closed)
+        // 2. Interactive Vinyl & Blocky Tonearm Stage
+        val showPortraitLyricsOverlay = !isLandscapeWide && state.showLyricsOnSleeve
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(vinylCenter, vinylRadiusPx, pivotCenter) {
+                .alpha(if (showPortraitLyricsOverlay) 0.14f else 1f)
+                .pointerInput(vinylCenter, vinylRadiusPx, pivotCenter, showPortraitLyricsOverlay) {
+                    if (showPortraitLyricsOverlay) return@pointerInput
                     var mode = PlayerTouchMode.NONE
                     var lastAngleRad = 0f
                     var lastEventNs = 0L
@@ -441,6 +506,7 @@ fun MinimalTurntableScreen(
                             val distFromPivot = hypot(start.x - pivotCenter.x, start.y - pivotCenter.y)
                             val isTonearmZone =
                                 (start.x > vinylCenter.x + vinylRadiusPx * 0.56f &&
+                                    start.x < pivotCenter.x + with(density) { 52.dp.toPx() } &&
                                     start.y > vinylCenter.y - vinylRadiusPx * 0.55f &&
                                     distFromPivot < armLengthPx * 1.18f)
 
@@ -505,11 +571,13 @@ fun MinimalTurntableScreen(
                         }
                     )
                 }
-                .pointerInput(vinylCenter, vinylRadiusPx, pivotCenter) {
+                .pointerInput(vinylCenter, vinylRadiusPx, pivotCenter, showPortraitLyricsOverlay) {
+                    if (showPortraitLyricsOverlay) return@pointerInput
                     detectTapGestures { tap ->
                         if (latestIsVinylLocked) return@detectTapGestures
                         val distFromPivot = hypot(tap.x - pivotCenter.x, tap.y - pivotCenter.y)
                         val isTonearmTap = tap.x > vinylCenter.x + vinylRadiusPx * 0.62f &&
+                            tap.x < pivotCenter.x + with(density) { 52.dp.toPx() } &&
                             tap.y > vinylCenter.y - vinylRadiusPx * 0.50f &&
                             distFromPivot < armLengthPx * 1.18f
                         if (isTonearmTap) {
@@ -529,7 +597,6 @@ fun MinimalTurntableScreen(
                     }
                 }
         ) {
-            // Platter shadow & outer rim
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -556,7 +623,6 @@ fun MinimalTurntableScreen(
                 )
             }
 
-            // Vinyl Disc Visual (Picture Disc OR Classic Grooved Vinyl + Center Label)
             val discDiameterDp = with(density) { (vinylRadiusPx * 2f).toDp() }
             val discOffsetX = (vinylCenter.x - vinylRadiusPx).roundToInt()
             val discOffsetY = (vinylCenter.y - vinylRadiusPx).roundToInt()
@@ -585,7 +651,6 @@ fun MinimalTurntableScreen(
                 }
             }
 
-            // Grooves, track bands, studio sheen & spindle
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawVinylGroovesAndSheen(
                     center = vinylCenter,
@@ -601,7 +666,6 @@ fun MinimalTurntableScreen(
                 )
             }
 
-            // Rotating Center Album Label when in Classic Vinyl mode
             if (state.vinylStyle == VinylStyle.CLASSIC_VINYL) {
                 val labelRadiusPx = vinylRadiusPx * 0.37f
                 val labelDiameterDp = with(density) { (labelRadiusPx * 2f).toDp() }
@@ -626,7 +690,6 @@ fun MinimalTurntableScreen(
                 }
             }
 
-            // Center Spindle Hole & Chrome Pin
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCenterSpindle(
                     center = vinylCenter,
@@ -636,7 +699,6 @@ fun MinimalTurntableScreen(
                 )
             }
 
-            // Blocky Architectural Tonearm Assembly
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawBlockyArchitecturalTonearm(
                     pivot = pivotCenter,
@@ -649,7 +711,6 @@ fun MinimalTurntableScreen(
                 )
             }
 
-            // Clear Acrylic Turntable Dust-Cover Reflection when Vinyl Lock is ON
             if (dustCoverAlpha > 0.01f) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawAcrylicDustCoverOverlay(
@@ -664,13 +725,7 @@ fun MinimalTurntableScreen(
             }
         }
 
-        // 3. Right-Side Column: Now Playing Controls + Flippable "Now Spinning" Sleeve Stand / Synced Lyrics
-        val rightPanelWidth = if (isLandscapeWide) {
-            (maxWidth * 0.34f).coerceIn(265.dp, 420.dp)
-        } else {
-            (maxWidth - 120.dp).coerceAtLeast(190.dp)
-        }
-
+        // 3. Companion Panel: Now Playing Controls + Flippable "Now Spinning" Sleeve Stand / Synced Lyrics
         val nowPlayingAlpha by animateFloatAsState(
             targetValue = if (isDrawerOpen) 0f else 1f,
             animationSpec = tween(durationMillis = 200),
@@ -678,19 +733,24 @@ fun MinimalTurntableScreen(
         )
 
         if (isLandscapeWide) {
-            val sleeveSizeDp: Dp = ((maxHeight - 365.dp) * 0.68f).coerceIn(112.dp, 168.dp)
-            val showRightCompanion = maxHeight >= 470.dp && !isDrawerOpen
+            val panelAlignment = if (isDeckOnRight) Alignment.TopStart else Alignment.TopEnd
+            val panelHorizontalAlign = if (isDeckOnRight) Alignment.Start else Alignment.End
 
             Column(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 72.dp, end = 34.dp, bottom = 84.dp)
-                    .width(rightPanelWidth)
+                    .align(panelAlignment)
+                    .padding(
+                        top = 70.dp,
+                        start = if (isDeckOnRight) companionMarginDp else 0.dp,
+                        end = if (isDeckOnRight) 0.dp else companionMarginDp,
+                        bottom = 82.dp
+                    )
+                    .width(companionWidthDp)
                     .fillMaxHeight()
                     .alpha(nowPlayingAlpha)
                     .zIndex(90f),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.End
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = panelHorizontalAlign
             ) {
                 NowPlayingMinimalBlock(
                     trackTitle = activeTrack?.title ?: album.title,
@@ -699,8 +759,13 @@ fun MinimalTurntableScreen(
                     durationMs = state.durationMs,
                     isPlaying = state.isActivelyPlaying,
                     accentColor = ambientAccent,
+                    hapticsEnabled = hapticsEnabled,
                     canSaveAlbum = canSaveAlbum,
                     isAlbumSaved = state.isAlbumSavedInSpotify(album),
+                    showPortraitLyricsButton = false,
+                    hasLyrics = state.hasAvailableLyrics,
+                    isShowingLyrics = state.showLyricsOnSleeve,
+                    onToggleLyrics = onToggleSleeveLyrics,
                     onToggleSaveAlbum = { onToggleSaveAlbum(album) },
                     onSeek = onSeekPositionMs,
                     onSkipPrevious = onSkipPrevious,
@@ -709,8 +774,7 @@ fun MinimalTurntableScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (showRightCompanion) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                if (!isDrawerOpen) {
                     NowSpinningSleeveOrLyricsPanel(
                         album = album,
                         nextTrack = state.nextTrackPreview,
@@ -718,7 +782,7 @@ fun MinimalTurntableScreen(
                         showLyrics = state.showLyricsOnSleeve,
                         lyricsState = state.lyricsState,
                         accentColor = ambientAccent,
-                        sleeveSize = sleeveSizeDp,
+                        alignStart = isDeckOnRight,
                         sleepTimerLabel = formatSleepBadge(state.sleepTimerOption, state.sleepTimerRemainingMs),
                         onToggleFlip = onToggleSleeveLyrics,
                         onSeekToLyric = onSeekToLyricLine,
@@ -729,6 +793,7 @@ fun MinimalTurntableScreen(
                 }
             }
         } else {
+            // Portrait: placed cleanly at top = 70.dp below top-left Back+Lock & top-right Settings!
             NowPlayingMinimalBlock(
                 trackTitle = activeTrack?.title ?: album.title,
                 albumSubtitle = "${album.title}  ·  $subtitleArtist",
@@ -736,8 +801,13 @@ fun MinimalTurntableScreen(
                 durationMs = state.durationMs,
                 isPlaying = state.isActivelyPlaying,
                 accentColor = ambientAccent,
+                hapticsEnabled = hapticsEnabled,
                 canSaveAlbum = canSaveAlbum,
                 isAlbumSaved = state.isAlbumSavedInSpotify(album),
+                showPortraitLyricsButton = true,
+                hasLyrics = state.hasAvailableLyrics,
+                isShowingLyrics = state.showLyricsOnSleeve,
+                onToggleLyrics = onToggleSleeveLyrics,
                 onToggleSaveAlbum = { onToggleSaveAlbum(album) },
                 onSeek = onSeekPositionMs,
                 onSkipPrevious = onSkipPrevious,
@@ -745,18 +815,33 @@ fun MinimalTurntableScreen(
                 onSkipNext = onSkipNext,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 16.dp, start = 68.dp, end = 68.dp)
+                    .padding(top = 70.dp, start = 24.dp, end = 24.dp)
                     .fillMaxWidth()
                     .alpha(nowPlayingAlpha)
                     .zIndex(90f)
             )
+
+            if (showPortraitLyricsOverlay && !isDrawerOpen) {
+                SyncedLyricsSleeveCard(
+                    lyricsState = state.lyricsState,
+                    positionMs = state.positionMs,
+                    accentColor = ambientAccent,
+                    onFlipBackToSleeve = onToggleSleeveLyrics,
+                    onSeekToLyric = onSeekToLyricLine,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(top = 258.dp, bottom = 84.dp, start = 22.dp, end = 22.dp)
+                        .fillMaxSize()
+                        .zIndex(95f)
+                )
+            }
         }
 
         // 4. Top-Left Corner Controls: Back to Shelf + Vinyl Lock (Dust Cover) Toggle
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(20.dp)
+                .padding(18.dp)
                 .zIndex(100f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -779,7 +864,6 @@ fun MinimalTurntableScreen(
                 )
             }
 
-            // Vinyl & Tonearm Lock Icon Button
             Box(
                 modifier = Modifier
                     .alpha(lockButtonAlpha)
@@ -826,7 +910,7 @@ fun MinimalTurntableScreen(
             exit = fadeOut(tween(260)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 26.dp, end = 74.dp)
+                .padding(top = 24.dp, end = 72.dp)
                 .zIndex(95f)
         ) {
             Text(
@@ -842,7 +926,7 @@ fun MinimalTurntableScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(20.dp)
+                .padding(18.dp)
                 .alpha(cornerChromeAlpha)
                 .size(42.dp)
                 .clip(CircleShape)
@@ -877,7 +961,7 @@ fun MinimalTurntableScreen(
             exit = fadeOut(tween(180)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 24.dp)
+                .padding(top = 22.dp)
                 .zIndex(110f)
         ) {
             Box(
@@ -903,15 +987,23 @@ fun MinimalTurntableScreen(
             }
         }
 
-        // 5. Bottom-Right "Swipe up for track list" Handle (^)
+        // 5. Bottom Companion-Side "Swipe up for track list" Handle (^)
+        val drawerBottomAlign = when {
+            !isLandscapeWide -> Alignment.BottomCenter
+            isDeckOnRight -> Alignment.BottomStart
+            else -> Alignment.BottomEnd
+        }
         if (!isDrawerOpen) {
             var swipeDragAcc by remember { mutableFloatStateOf(0f) }
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp)
+                    .align(drawerBottomAlign)
+                    .padding(
+                        start = if (isLandscapeWide && isDeckOnRight) companionMarginDp else 0.dp,
+                        end = if (isLandscapeWide && !isDeckOnRight) companionMarginDp else 0.dp
+                    )
                     .alpha(if (isDeskIdle) 0.48f else 1f)
-                    .width(if (isLandscapeWide) 248.dp else 210.dp)
+                    .width(if (isLandscapeWide) 244.dp else 220.dp)
                     .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(palette.surfaceGlass)
                     .border(
@@ -930,7 +1022,7 @@ fun MinimalTurntableScreen(
                         )
                     }
                     .clickable { isDrawerOpen = true }
-                    .padding(horizontal = 18.dp, vertical = 11.dp)
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
                     .zIndex(120f),
                 contentAlignment = Alignment.Center
             ) {
@@ -964,23 +1056,31 @@ fun MinimalTurntableScreen(
         }
 
         // 6. Swipe-Up Tracklist, Live Queue, Sleep Timer, Volume, Device Picker & Deck Drawer
+        val drawerWidthDp = if (isLandscapeWide) {
+            (companionWidthDp + 20.dp).coerceIn(295.dp, 392.dp)
+        } else {
+            maxWidth
+        }
+        val expandTuningByDefault = maxHeight >= 660.dp
         AnimatedVisibility(
             visible = isDrawerOpen,
             enter = fadeIn(tween(180)) + slideInVertically(tween(260)) { it },
             exit = fadeOut(tween(160)) + slideOutVertically(tween(220)) { it },
             modifier = Modifier
-                .align(Alignment.BottomEnd)
+                .align(drawerBottomAlign)
                 .padding(
-                    top = if (isLandscapeWide) 54.dp else 82.dp,
-                    end = if (isLandscapeWide) 20.dp else 0.dp
+                    top = if (isLandscapeWide) 66.dp else 72.dp,
+                    start = if (isLandscapeWide && isDeckOnRight) 18.dp else 0.dp,
+                    end = if (isLandscapeWide && !isDeckOnRight) 18.dp else 0.dp
                 )
-                .width(if (isLandscapeWide) 420.dp else maxWidth)
+                .width(drawerWidthDp)
                 .fillMaxHeight()
                 .zIndex(180f)
         ) {
             SwipeUpTracklistDrawer(
                 state = state,
                 accentColor = ambientAccent,
+                expandTuningByDefault = expandTuningByDefault,
                 canSaveAlbum = canSaveAlbum,
                 isAlbumSaved = state.isAlbumSavedInSpotify(album),
                 onToggleSaveAlbum = { onToggleSaveAlbum(album) },
@@ -1001,7 +1101,7 @@ fun MinimalTurntableScreen(
             )
         }
 
-        // 7. Night-Desk Idle Dimmer Veil (non-blocking—any touch wakes full brightness immediately)
+        // 7. Night-Desk Idle Dimmer Veil
         if (nightDimVeilAlpha > 0.005f) {
             Box(
                 modifier = Modifier
@@ -1014,9 +1114,8 @@ fun MinimalTurntableScreen(
 }
 
 /**
- * Right-side companion space that flips 180° in 3D between:
- * - Front: "Now Spinning" Mini Vinyl Sleeve Stand + "Up Next" whisper (with a glowing LYRICS badge when available)
- * - Back: Live Time-Synced Lyrics Sheet (auto-scrolls active line; tap any timestamped line to drop the needle there)
+ * Companion space beneath NowPlayingMinimalBlock that measures actual remaining height
+ * so the leaning square vinyl sleeve NEVER overlaps the transport buttons above or drawer handle below.
  */
 @Composable
 private fun NowSpinningSleeveOrLyricsPanel(
@@ -1026,7 +1125,7 @@ private fun NowSpinningSleeveOrLyricsPanel(
     showLyrics: Boolean,
     lyricsState: LyricsUiState,
     accentColor: Color,
-    sleeveSize: Dp,
+    alignStart: Boolean,
     sleepTimerLabel: String?,
     onToggleFlip: () -> Unit,
     onSeekToLyric: (Long) -> Unit,
@@ -1041,23 +1140,32 @@ private fun NowSpinningSleeveOrLyricsPanel(
     )
     val showingLyricsFace = flipDeg > 90f
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier.graphicsLayer {
             rotationY = flipDeg
             cameraDistance = cameraDistPx
         },
-        contentAlignment = if (showingLyricsFace) Alignment.Center else Alignment.BottomEnd
+        contentAlignment = when {
+            showingLyricsFace -> Alignment.Center
+            alignStart -> Alignment.BottomStart
+            else -> Alignment.BottomEnd
+        }
     ) {
         if (!showingLyricsFace) {
-            NowSpinningSleeveStand(
-                album = album,
-                nextTrack = nextTrack,
-                lyricsState = lyricsState,
-                accentColor = accentColor,
-                sleeveSize = sleeveSize,
-                sleepTimerLabel = sleepTimerLabel,
-                onClick = onToggleFlip
-            )
+            if (maxHeight >= 115.dp) {
+                val fittedSleeveSize = minOf(maxWidth - 28.dp, maxHeight - 54.dp)
+                    .coerceIn(72.dp, 166.dp)
+                NowSpinningSleeveStand(
+                    album = album,
+                    nextTrack = nextTrack,
+                    lyricsState = lyricsState,
+                    accentColor = accentColor,
+                    sleeveSize = fittedSleeveSize,
+                    alignStart = alignStart,
+                    sleepTimerLabel = sleepTimerLabel,
+                    onClick = onToggleFlip
+                )
+            }
         } else {
             SyncedLyricsSleeveCard(
                 lyricsState = lyricsState,
@@ -1080,21 +1188,22 @@ private fun NowSpinningSleeveStand(
     lyricsState: LyricsUiState,
     accentColor: Color,
     sleeveSize: Dp,
+    alignStart: Boolean,
     sleepTimerLabel: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGroovePalette.current
     val hasLyrics = lyricsState is LyricsUiState.Loaded
+    val leanAngle = if (alignStart) 5.5f else -5.5f
 
     Column(
         modifier = modifier
-            .width((sleeveSize + 82.dp).coerceAtLeast(210.dp))
+            .fillMaxWidth()
             .clickable(onClick = onClick),
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        horizontalAlignment = if (alignStart) Alignment.Start else Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Header whisper + LYRICS badge
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1151,12 +1260,13 @@ private fun NowSpinningSleeveStand(
             )
         }
 
-        // Square LP sleeve leaning at -5.5 deg on a minimal display stand ledge
         Box(
-            modifier = Modifier.padding(end = 6.dp),
+            modifier = Modifier.padding(
+                start = if (alignStart) 6.dp else 0.dp,
+                end = if (alignStart) 0.dp else 6.dp
+            ),
             contentAlignment = Alignment.BottomCenter
         ) {
-            // Soft contact shadow under the stand
             Box(
                 modifier = Modifier
                     .width(sleeveSize + 24.dp)
@@ -1173,13 +1283,12 @@ private fun NowSpinningSleeveStand(
                     )
             )
 
-            // Leaning square cover jacket
             Box(
                 modifier = Modifier
                     .padding(bottom = 5.dp)
                     .size(sleeveSize)
                     .graphicsLayer {
-                        rotationZ = -5.5f
+                        rotationZ = leanAngle
                     }
                     .shadow(
                         elevation = 16.dp,
@@ -1197,7 +1306,6 @@ private fun NowSpinningSleeveStand(
                 )
             }
 
-            // Minimal machined display stand ledge
             Box(
                 modifier = Modifier
                     .width(sleeveSize + 18.dp)
@@ -1215,7 +1323,6 @@ private fun NowSpinningSleeveStand(
             )
         }
 
-        // Subtle "Up Next" whisper
         val upNextText = if (nextTrack != null) {
             "Up Next  ·  ${nextTrack.title}"
         } else if (hasLyrics) {
@@ -1230,7 +1337,7 @@ private fun NowSpinningSleeveStand(
             fontSize = 10.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
+            textAlign = if (alignStart) TextAlign.Start else TextAlign.End,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -1249,18 +1356,18 @@ private fun SyncedLyricsSleeveCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(palette.surfaceGlass)
-            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+            .background(palette.surfaceGlassStrong)
+            .border(1.dp, accentColor.copy(alpha = 0.38f), RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Lyrics insert header + flip-back button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
@@ -1281,9 +1388,13 @@ private fun SyncedLyricsSleeveCard(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 9.sp,
-                    letterSpacing = 0.9.sp
+                    letterSpacing = 0.8.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Spacer(modifier = Modifier.width(6.dp))
 
             Row(
                 modifier = Modifier
@@ -1451,10 +1562,6 @@ private fun SyncedLyricsScrollList(
     }
 }
 
-/**
- * Draws a subtle, realistic clear-acrylic turntable dust-cover reflection & chamfered glass rim
- * over the platter and tonearm assembly when Vinyl Lock is engaged.
- */
 private fun DrawScope.drawAcrylicDustCoverOverlay(
     alphaFraction: Float,
     vinylCenter: Offset,
@@ -1464,10 +1571,10 @@ private fun DrawScope.drawAcrylicDustCoverOverlay(
     palette: GroovePalette
 ) {
     val margin = 14.dp.toPx()
-    val left = (vinylCenter.x - vinylRadiusPx * 1.15f).coerceAtLeast(margin)
-    val right = (pivotCenter.x + 50.dp.toPx()).coerceAtMost(size.width - margin)
-    val top = (vinylCenter.y - vinylRadiusPx * 1.12f).coerceAtLeast(margin)
-    val bottom = (vinylCenter.y + vinylRadiusPx * 1.12f).coerceAtMost(size.height - margin)
+    val left = (vinylCenter.x - vinylRadiusPx * 1.14f).coerceAtLeast(margin)
+    val right = (pivotCenter.x + 48.dp.toPx()).coerceAtMost(size.width - margin)
+    val top = (vinylCenter.y - vinylRadiusPx * 1.11f).coerceAtLeast(margin)
+    val bottom = (vinylCenter.y + vinylRadiusPx * 1.11f).coerceAtMost(size.height - margin)
     if (right <= left + 80f || bottom <= top + 80f) return
 
     val lidTopLeft = Offset(left, top)
@@ -1487,7 +1594,6 @@ private fun DrawScope.drawAcrylicDustCoverOverlay(
     }
 
     clipPath(clipRounded) {
-        // Ultra-clear acrylic tint + diagonal specular studio reflections
         drawRect(
             brush = Brush.linearGradient(
                 0.00f to Color.White.copy(alpha = 0.055f * alphaFraction),
@@ -1504,7 +1610,6 @@ private fun DrawScope.drawAcrylicDustCoverOverlay(
             size = lidSize
         )
 
-        // Subtle inner bevel highlight along top & left acrylic edges
         drawLine(
             color = Color.White.copy(alpha = (if (palette.isDark) 0.22f else 0.42f) * alphaFraction),
             start = Offset(left + 20.dp.toPx(), top + 1.5.dp.toPx()),
@@ -1514,7 +1619,6 @@ private fun DrawScope.drawAcrylicDustCoverOverlay(
         )
     }
 
-    // Machined rear dust-cover hinge accents
     val hingeW = 28.dp.toPx()
     val hingeH = 6.dp.toPx()
     listOf(left + lidSize.width * 0.22f, left + lidSize.width * 0.78f).forEach { hx ->
@@ -1526,7 +1630,6 @@ private fun DrawScope.drawAcrylicDustCoverOverlay(
         )
     }
 
-    // Crisp clear-acrylic chamfered outer rim
     drawRoundRect(
         color = Color.White.copy(alpha = (if (palette.isDark) 0.18f else 0.36f) * alphaFraction),
         topLeft = lidTopLeft,
@@ -1564,7 +1667,7 @@ private fun DrawScope.drawPlinthSurfaceBackdrop(
 ) {
     if (surface == PlinthSurface.MINIMAL_MATTE) return
 
-    val margin = 16.dp.toPx()
+    val margin = 14.dp.toPx()
     val left = (vinylCenter.x - vinylRadiusPx * 1.14f).coerceAtLeast(margin)
     val right = (pivotCenter.x + 48.dp.toPx()).coerceAtMost(size.width - margin)
     val top = (vinylCenter.y - vinylRadiusPx * 1.11f).coerceAtLeast(margin)
@@ -1711,6 +1814,9 @@ private fun DrawScope.drawPlinthSurfaceBackdrop(
     }
 }
 
+/**
+ * Upper Now Playing Block with Swipe-Left/Right on Track Title to Skip Next / Previous!
+ */
 @Composable
 private fun NowPlayingMinimalBlock(
     trackTitle: String,
@@ -1719,8 +1825,13 @@ private fun NowPlayingMinimalBlock(
     durationMs: Long,
     isPlaying: Boolean,
     accentColor: Color,
+    hapticsEnabled: Boolean,
     canSaveAlbum: Boolean,
     isAlbumSaved: Boolean,
+    showPortraitLyricsButton: Boolean,
+    hasLyrics: Boolean,
+    isShowingLyrics: Boolean,
+    onToggleLyrics: () -> Unit,
     onToggleSaveAlbum: () -> Unit,
     onSeek: (Long, Boolean) -> Unit,
     onSkipPrevious: () -> Unit,
@@ -1729,10 +1840,26 @@ private fun NowPlayingMinimalBlock(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGroovePalette.current
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val onAccentText = if (accentColor.luminance() > 0.52f) Color(0xFF0C0C0E) else Color.White
     val safeDuration = durationMs.coerceAtLeast(1L)
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    // Swipe-title-to-skip state
+    var rawTitleSwipePx by remember { mutableFloatStateOf(0f) }
+    val thresholdPx = with(density) { 56.dp.toPx() }
+    val maxVisualSlidePx = with(density) { 74.dp.toPx() }
+    val animatedTitleOffsetPx by animateFloatAsState(
+        targetValue = (rawTitleSwipePx * 0.52f).coerceIn(-maxVisualSlidePx, maxVisualSlidePx),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "titleSwipeOffset"
+    )
+
+    val latestSkipNext by rememberUpdatedState(onSkipNext)
+    val latestSkipPrev by rememberUpdatedState(onSkipPrevious)
+    val latestHapticsEnabled by rememberUpdatedState(hapticsEnabled)
 
     val displayFraction = if (isScrubbing) {
         scrubFraction
@@ -1745,29 +1872,74 @@ private fun NowPlayingMinimalBlock(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(
-            text = trackTitle,
-            color = palette.textPrimary,
-            fontWeight = FontWeight.Bold,
-            fontSize = 26.sp,
-            lineHeight = 30.sp,
-            letterSpacing = (-0.4).sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = albumSubtitle,
-            color = palette.textSecondary,
-            fontWeight = FontWeight.Medium,
-            fontSize = 15.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        // Swipeable Track Title & Album Subtitle Block (Swipe Left = Next, Swipe Right = Previous)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = animatedTitleOffsetPx }
+                .pointerInput(thresholdPx) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { rawTitleSwipePx = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            rawTitleSwipePx += dragAmount
+                        },
+                        onDragEnd = {
+                            when {
+                                rawTitleSwipePx <= -thresholdPx -> {
+                                    if (latestHapticsEnabled) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    latestSkipNext()
+                                }
+                                rawTitleSwipePx >= thresholdPx -> {
+                                    if (latestHapticsEnabled) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    latestSkipPrev()
+                                }
+                            }
+                            rawTitleSwipePx = 0f
+                        },
+                        onDragCancel = { rawTitleSwipePx = 0f }
+                    )
+                },
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (kotlin.math.abs(rawTitleSwipePx) > thresholdPx * 0.45f) {
+                Text(
+                    text = if (rawTitleSwipePx < 0f) "SWIPE FOR NEXT ⏭" else "⏮ SWIPE FOR PREVIOUS",
+                    color = accentColor,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.9.sp
+                )
+            }
+            Text(
+                text = trackTitle,
+                color = palette.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 24.sp,
+                lineHeight = 28.sp,
+                letterSpacing = (-0.4).sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = albumSubtitle,
+                color = palette.textSecondary,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp),
+                .padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1811,9 +1983,9 @@ private fun NowPlayingMinimalBlock(
         }
 
         Row(
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier.padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -1886,6 +2058,38 @@ private fun NowPlayingMinimalBlock(
                         contentDescription = if (isAlbumSaved) "Remove from Spotify Library" else "Save to Spotify Library",
                         tint = if (isAlbumSaved) accentColor else palette.textSecondary,
                         modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            if (showPortraitLyricsButton && (hasLyrics || isShowingLyrics)) {
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isShowingLyrics) accentColor else palette.surfacePill)
+                        .border(
+                            width = 1.dp,
+                            color = if (isShowingLyrics || hasLyrics) accentColor else palette.borderSubtle,
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .clickable(onClick = onToggleLyrics)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = "Toggle Lyrics",
+                        tint = if (isShowingLyrics) onAccentText else accentColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "LYRICS",
+                        color = if (isShowingLyrics) onAccentText else accentColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
                     )
                 }
             }
@@ -2296,6 +2500,7 @@ private fun DrawScope.drawBlockyArchitecturalTonearm(
 private fun SwipeUpTracklistDrawer(
     state: TurntableUiState,
     accentColor: Color,
+    expandTuningByDefault: Boolean,
     canSaveAlbum: Boolean,
     isAlbumSaved: Boolean,
     onToggleSaveAlbum: () -> Unit,
@@ -2318,6 +2523,7 @@ private fun SwipeUpTracklistDrawer(
     val onAccentText = if (accentColor.luminance() > 0.52f) Color(0xFF0B0A0C) else Color.White
     var downDragAcc by remember { mutableFloatStateOf(0f) }
     var activeTab by remember { mutableStateOf(DrawerListTab.ALBUM_TRACKS) }
+    var showDeckTuning by remember(expandTuningByDefault) { mutableStateOf(expandTuningByDefault) }
 
     val progress = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -2333,8 +2539,8 @@ private fun SwipeUpTracklistDrawer(
                 color = palette.borderStrong,
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Drag-down header
         Row(
@@ -2363,7 +2569,7 @@ private fun SwipeUpTracklistDrawer(
                     text = state.selectedAlbum.title,
                     color = palette.textPrimary,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2371,15 +2577,17 @@ private fun SwipeUpTracklistDrawer(
                     text = "${state.selectedAlbum.artist} • ${formatDurationMs(state.positionMs)} / ${formatDurationMs(state.durationMs)}",
                     color = palette.textMuted,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
+            Spacer(modifier = Modifier.width(6.dp))
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (canSaveAlbum) {
                     Box(
@@ -2450,7 +2658,7 @@ private fun SwipeUpTracklistDrawer(
                             imageVector = Icons.Rounded.Devices,
                             contentDescription = null,
                             tint = accentColor,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "SPOTIFY CONNECT DEVICE",
@@ -2486,7 +2694,7 @@ private fun SwipeUpTracklistDrawer(
                                     .background(palette.surfacePill)
                                     .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
                                     .clickable(onClick = onWakeThisDevice)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = "+ Wake This Tablet",
@@ -2505,7 +2713,7 @@ private fun SwipeUpTracklistDrawer(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (isSelected) accentColor else palette.surfacePill)
                                 .clickable { onSelectDevice(dev.id) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = dev.name,
@@ -2658,79 +2866,8 @@ private fun SwipeUpTracklistDrawer(
 
         HorizontalDivider(color = palette.borderSubtle)
 
-        // Deck Controls Section: Sleep Timer, Shuffle/Repeat, RPM, VU, Volume, Pitch & Warmth
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bedtime,
-                            contentDescription = null,
-                            tint = if (state.sleepTimerOption != SleepTimerOption.OFF) accentColor else palette.textMuted,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "SLEEP TIMER",
-                            color = palette.textMuted,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 9.sp,
-                            letterSpacing = 0.9.sp
-                        )
-                    }
-                    val sleepStatus = when (state.sleepTimerOption) {
-                        SleepTimerOption.OFF -> "OFF"
-                        SleepTimerOption.END_OF_ALBUM -> "STOPS AT END OF LP"
-                        else -> "${formatDurationMs(state.sleepTimerRemainingMs)} LEFT"
-                    }
-                    Text(
-                        text = sleepStatus,
-                        color = if (state.sleepTimerOption != SleepTimerOption.OFF) accentColor else palette.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.sp
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    SleepTimerOption.entries.forEach { opt ->
-                        val active = state.sleepTimerOption == opt
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) accentColor else palette.surfacePill)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (active) accentColor else palette.borderSubtle,
-                                    shape = RoundedCornerShape(999.dp)
-                                )
-                                .clickable { onSelectSleepTimer(opt) }
-                                .padding(vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = opt.label.uppercase(),
-                                color = if (active) onAccentText else palette.textSecondary,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 9.sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-
+        // Core Footer Controls: Shuffle / Repeat / RPM / Tuning Toggle / VU + Volume
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2742,7 +2879,7 @@ private fun SwipeUpTracklistDrawer(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(if (state.isShuffled) accentColor else palette.surfacePill)
                             .clickable(onClick = onToggleShuffle),
@@ -2752,13 +2889,13 @@ private fun SwipeUpTracklistDrawer(
                             imageVector = Icons.Rounded.Shuffle,
                             contentDescription = "Shuffle",
                             tint = if (state.isShuffled) onAccentText else palette.textSecondary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(if (state.repeatMode != RepeatMode.OFF) accentColor else palette.surfacePill)
                             .clickable(onClick = onCycleRepeat),
@@ -2768,7 +2905,39 @@ private fun SwipeUpTracklistDrawer(
                             imageVector = if (state.repeatMode == RepeatMode.TRACK) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                             contentDescription = "Repeat ${state.repeatMode.label}",
                             tint = if (state.repeatMode != RepeatMode.OFF) onAccentText else palette.textSecondary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    // Collapsible Deck Tuning pill (Sleep Timer + Pitch + Warmth)
+                    val tuningActive = state.sleepTimerOption != SleepTimerOption.OFF || state.pitchPercent != 0f
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (showDeckTuning || tuningActive) accentColor.copy(alpha = 0.18f) else palette.surfacePill)
+                            .border(
+                                width = 1.dp,
+                                color = if (showDeckTuning || tuningActive) accentColor else palette.borderSubtle,
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                            .clickable { showDeckTuning = !showDeckTuning }
+                            .padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Toggle Deck Tuning",
+                            tint = if (showDeckTuning || tuningActive) accentColor else palette.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "TUNING",
+                            color = if (showDeckTuning || tuningActive) accentColor else palette.textSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp
                         )
                     }
                 }
@@ -2787,7 +2956,7 @@ private fun SwipeUpTracklistDrawer(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) accentColor else Color.Transparent)
                                 .clickable { onSelectRpm(mode) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = mode.label,
@@ -2801,7 +2970,7 @@ private fun SwipeUpTracklistDrawer(
                 }
 
                 Column(
-                    modifier = Modifier.width(64.dp),
+                    modifier = Modifier.width(54.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     MiniVuBar(level = state.vuLeft, color = accentColor)
@@ -2809,6 +2978,7 @@ private fun SwipeUpTracklistDrawer(
                 }
             }
 
+            // Master Volume Slider
             val activeSpotifyDevice = connectedSpotify?.devices?.firstOrNull {
                 it.id == state.selectedDeviceId || it.isActive
             }
@@ -2852,71 +3022,147 @@ private fun SwipeUpTracklistDrawer(
                 )
             }
 
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "PITCH TEMPO",
-                        color = palette.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.sp,
-                        letterSpacing = 0.9.sp
-                    )
-                    Text(
-                        text = if (state.pitchPercent == 0f) "QUARTZ 0.0%" else "%+.1f%% (RESET)".format(state.pitchPercent),
-                        color = if (state.pitchPercent == 0f) accentColor else palette.textPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.sp,
-                        modifier = Modifier.clickable(onClick = onResetPitch)
-                    )
-                }
-                Slider(
-                    value = state.pitchPercent,
-                    onValueChange = onPitchChange,
-                    valueRange = -16f..16f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = accentColor,
-                        activeTrackColor = accentColor,
-                        inactiveTrackColor = palette.borderStrong
-                    ),
-                    modifier = Modifier.height(22.dp)
-                )
-            }
+            // Collapsible Deck Tuning Section (Sleep Timer + Pitch Tempo + Vinyl Warmth)
+            AnimatedVisibility(visible = showDeckTuning) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bedtime,
+                                    contentDescription = null,
+                                    tint = if (state.sleepTimerOption != SleepTimerOption.OFF) accentColor else palette.textMuted,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "SLEEP TIMER",
+                                    color = palette.textMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp,
+                                    letterSpacing = 0.9.sp
+                                )
+                            }
+                            val sleepStatus = when (state.sleepTimerOption) {
+                                SleepTimerOption.OFF -> "OFF"
+                                SleepTimerOption.END_OF_ALBUM -> "STOPS AT END OF LP"
+                                else -> "${formatDurationMs(state.sleepTimerRemainingMs)} LEFT"
+                            }
+                            Text(
+                                text = sleepStatus,
+                                color = if (state.sleepTimerOption != SleepTimerOption.OFF) accentColor else palette.textMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp
+                            )
+                        }
 
-            if (state.playbackSource == PlaybackSource.DEMO_ENGINE) {
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "VINYL WARMTH",
-                            color = palette.textMuted,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 9.sp,
-                            letterSpacing = 0.9.sp
-                        )
-                        Text(
-                            text = "${(state.crackleLevel * 100).toInt()}%",
-                            color = palette.textSecondary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 9.sp
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            SleepTimerOption.entries.forEach { opt ->
+                                val active = state.sleepTimerOption == opt
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (active) accentColor else palette.surfacePill)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (active) accentColor else palette.borderSubtle,
+                                            shape = RoundedCornerShape(999.dp)
+                                        )
+                                        .clickable { onSelectSleepTimer(opt) }
+                                        .padding(vertical = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = opt.label.uppercase(),
+                                        color = if (active) onAccentText else palette.textSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "PITCH TEMPO",
+                                color = palette.textMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                letterSpacing = 0.9.sp
+                            )
+                            Text(
+                                text = if (state.pitchPercent == 0f) "QUARTZ 0.0%" else "%+.1f%% (RESET)".format(state.pitchPercent),
+                                color = if (state.pitchPercent == 0f) accentColor else palette.textPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                modifier = Modifier.clickable(onClick = onResetPitch)
+                            )
+                        }
+                        Slider(
+                            value = state.pitchPercent,
+                            onValueChange = onPitchChange,
+                            valueRange = -16f..16f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = accentColor,
+                                activeTrackColor = accentColor,
+                                inactiveTrackColor = palette.borderStrong
+                            ),
+                            modifier = Modifier.height(22.dp)
                         )
                     }
-                    Slider(
-                        value = state.crackleLevel,
-                        onValueChange = onCrackleChange,
-                        valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = accentColor,
-                            activeTrackColor = accentColor.copy(alpha = 0.85f),
-                            inactiveTrackColor = palette.borderStrong
-                        ),
-                        modifier = Modifier.height(22.dp)
-                    )
+
+                    if (state.playbackSource == PlaybackSource.DEMO_ENGINE) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "VINYL WARMTH",
+                                    color = palette.textMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp,
+                                    letterSpacing = 0.9.sp
+                                )
+                                Text(
+                                    text = "${(state.crackleLevel * 100).toInt()}%",
+                                    color = palette.textSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp
+                                )
+                            }
+                            Slider(
+                                value = state.crackleLevel,
+                                onValueChange = onCrackleChange,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = accentColor,
+                                    activeTrackColor = accentColor.copy(alpha = 0.85f),
+                                    inactiveTrackColor = palette.borderStrong
+                                ),
+                                modifier = Modifier.height(22.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2958,7 +3204,7 @@ private fun DrawerTrackRow(
             .clip(RoundedCornerShape(12.dp))
             .background(if (isSelected) accentColor.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
