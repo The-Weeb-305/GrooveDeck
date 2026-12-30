@@ -7,7 +7,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.groovedeck.app.ui.GrooveDeckScreen
-import com.groovedeck.app.ui.theme.GrooveDeckTheme
 import com.groovedeck.app.viewmodel.TurntableViewModel
 
 class MainActivity : ComponentActivity() {
@@ -20,9 +19,7 @@ class MainActivity : ComponentActivity() {
         handleSpotifyRedirectIntent(intent)
 
         setContent {
-            GrooveDeckTheme {
-                GrooveDeckScreen(viewModel = viewModel)
-            }
+            GrooveDeckScreen(viewModel = viewModel)
         }
     }
 
@@ -34,7 +31,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleSpotifyRedirectIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "groovedeck" && data.host == "callback") {
+        if ((data.scheme == "scratchify" || data.scheme == "groovedeck") && data.host == "callback") {
             viewModel.handleSpotifyCallback(data)
         }
     }

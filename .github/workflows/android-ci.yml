@@ -32,10 +32,10 @@ jobs:
       - name: Assemble Release APK (R8 shrunk)
         run: ./gradlew assembleRelease
 
-      - name: Upload GrooveDeck APK artifact
+      - name: Upload Scratchify APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GrooveDeck-apk
+          name: Scratchify-apk
           path: app/build/outputs/apk/release/app-release.apk
 
       - name: Attach APK to GitHub Release on Tag
@@ -44,5 +44,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          cp app/build/outputs/apk/release/app-release.apk "GrooveDeck-${TAG}.apk"
-          gh release upload "${TAG}" "GrooveDeck-${TAG}.apk" --clobber
+          cp app/build/outputs/apk/release/app-release.apk "Scratchify-${TAG}.apk"
+          gh release upload "${TAG}" "Scratchify-${TAG}.apk" --clobber

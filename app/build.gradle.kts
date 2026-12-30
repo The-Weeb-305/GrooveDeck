@@ -26,12 +26,12 @@ android {
         applicationId = "com.groovedeck.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
-        buildConfigField("String", "SPOTIFY_REDIRECT_URI", "\"groovedeck://callback\"")
+        buildConfigField("String", "SPOTIFY_REDIRECT_URI", "\"scratchify://callback\"")
     }
 
     buildTypes {

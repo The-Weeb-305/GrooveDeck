@@ -291,6 +291,40 @@ class SpotifyApiClient(
         return authedCommand("PUT", "/me/player/seek?position_ms=${positionMs.coerceAtLeast(0L)}$deviceQuery", "")
     }
 
+    suspend fun skipNext(deviceId: String? = null): Result<Unit> {
+        val query = if (!deviceId.isNullOrBlank()) "?device_id=$deviceId" else ""
+        return authedCommand("POST", "/me/player/next$query", "")
+    }
+
+    suspend fun skipPrevious(deviceId: String? = null): Result<Unit> {
+        val query = if (!deviceId.isNullOrBlank()) "?device_id=$deviceId" else ""
+        return authedCommand("POST", "/me/player/previous$query", "")
+    }
+
+    suspend fun transferPlayback(deviceId: String, play: Boolean = true): Result<Unit> {
+        val payload = JSONObject().apply {
+            put("device_ids", org.json.JSONArray().put(deviceId))
+            put("play", play)
+        }.toString()
+        return authedCommand("PUT", "/me/player", payload)
+    }
+
+    suspend fun setVolume(volumePercent: Int, deviceId: String? = null): Result<Unit> {
+        val clamped = volumePercent.coerceIn(0, 100)
+        val deviceQuery = if (!deviceId.isNullOrBlank()) "&device_id=$deviceId" else ""
+        return authedCommand("PUT", "/me/player/volume?volume_percent=$clamped$deviceQuery", "")
+    }
+
+    suspend fun setShuffle(enabled: Boolean, deviceId: String? = null): Result<Unit> {
+        val deviceQuery = if (!deviceId.isNullOrBlank()) "&device_id=$deviceId" else ""
+        return authedCommand("PUT", "/me/player/shuffle?state=$enabled$deviceQuery", "")
+    }
+
+    suspend fun setRepeat(state: String, deviceId: String? = null): Result<Unit> {
+        val deviceQuery = if (!deviceId.isNullOrBlank()) "&device_id=$deviceId" else ""
+        return authedCommand("PUT", "/me/player/repeat?state=$state$deviceQuery", "")
+    }
+
     private suspend fun <T> authedGet(path: String, parser: (String) -> T): Result<T> =
         withContext(Dispatchers.IO) {
             val token = authManager.getValidAccessToken().getOrElse { return@withContext Result.failure(it) }

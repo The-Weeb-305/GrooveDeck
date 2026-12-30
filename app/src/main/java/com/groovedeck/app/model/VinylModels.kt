@@ -97,9 +97,28 @@ sealed interface SpotifyConnectionState {
     data class Error(val message: String) : SpotifyConnectionState
 }
 
+enum class ThemeMode(val label: String) {
+    DARK("Dark"),
+    LIGHT("Light")
+}
+
+enum class VinylStyle(val label: String) {
+    PICTURE_DISC("Picture Disc"),
+    CLASSIC_VINYL("Classic Vinyl")
+}
+
+enum class RepeatMode(val label: String, val spotifyApiState: String) {
+    OFF("Off", "off"),
+    ALBUM("Album", "context"),
+    TRACK("Track", "track")
+}
+
 data class TurntableUiState(
     val activeScreen: AppScreen = AppScreen.SHELF,
     val shelfFilter: ShelfFilter = ShelfFilter.ALL,
+    val searchQuery: String = "",
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val vinylStyle: VinylStyle = VinylStyle.PICTURE_DISC,
     val shelfIndex: Int = 0,
     val showAlbumInfoOverlay: Boolean = false,
     val playbackSource: PlaybackSource = PlaybackSource.DEMO_ENGINE,
@@ -114,6 +133,10 @@ data class TurntableUiState(
     val rpmMode: RpmMode = RpmMode.RPM_33,
     val pitchPercent: Float = 0f,
     val crackleLevel: Float = 0.24f,
+    val volume: Float = 0.82f,
+    val isShuffled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val selectedDeviceId: String? = null,
     val isScratching: Boolean = false,
     val scratchRate: Float = 0f,
     val isDraggingTonearm: Boolean = false,
@@ -129,13 +152,22 @@ data class TurntableUiState(
 ) {
     val visibleShelfItems: List<VinylAlbum>
         get() {
-            val filtered = when (shelfFilter) {
+            val byFilter = when (shelfFilter) {
                 ShelfFilter.ALL -> allCatalogItems
                 ShelfFilter.ALBUMS -> allCatalogItems.filter { it.itemType == VinylItemType.ALBUM }
                 ShelfFilter.PLAYLISTS -> allCatalogItems.filter { it.itemType == VinylItemType.PLAYLIST }
                 ShelfFilter.DEMO -> allCatalogItems.filter { it.isDemo }
             }
-            return filtered.ifEmpty { allCatalogItems }
+            val q = searchQuery.trim()
+            if (q.isBlank()) {
+                return byFilter.ifEmpty { allCatalogItems }
+            }
+            return byFilter.filter { album ->
+                album.title.contains(q, ignoreCase = true) ||
+                    album.artist.contains(q, ignoreCase = true) ||
+                    album.genre.contains(q, ignoreCase = true) ||
+                    album.tracks.any { it.title.contains(q, ignoreCase = true) }
+            }
         }
 
     val centeredShelfItem: VinylAlbum

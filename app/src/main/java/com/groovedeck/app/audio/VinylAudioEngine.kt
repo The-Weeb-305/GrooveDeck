@@ -49,6 +49,9 @@ class VinylAudioEngine {
     private var crackleLevel: Float = 0.28f
 
     @Volatile
+    private var masterVolume: Float = 0.85f
+
+    @Volatile
     private var sampleCursor: Double = 0.0
 
     @Volatile
@@ -82,11 +85,13 @@ class VinylAudioEngine {
     fun setPlaybackParameters(
         playbackRate: Float,
         needleDown: Boolean,
-        crackle: Float
+        crackle: Float,
+        volume: Float = 0.85f
     ) {
         targetPlaybackRate = if (needleDown) playbackRate.coerceIn(-4.5f, 4.5f) else 0f
         isNeedleDown = needleDown
         crackleLevel = crackle.coerceIn(0f, 1f)
+        masterVolume = volume.coerceIn(0f, 1f)
     }
 
     fun seekToFraction(fraction: Float) {
@@ -198,9 +203,10 @@ class VinylAudioEngine {
                         crackleDecay *= 0.8f
                     }
 
-                    // Soft warm analog saturation limiter
-                    outL = softClip(outL * 0.88f)
-                    outR = softClip(outR * 0.88f)
+                    // Soft warm analog saturation limiter with master volume
+                    val vol = masterVolume
+                    outL = softClip(outL * 0.88f * vol)
+                    outR = softClip(outR * 0.88f * vol)
 
                     sumSqL += (outL * outL).toDouble()
                     sumSqR += (outR * outR).toDouble()
