@@ -4,14 +4,17 @@
 
 ---
 
-## What's New in v3.0.0
+## What's New in v3.1.0
 
-* **Full Album Cover Theme:** Real dominant & secondary colors are dynamically extracted from every Spotify album/playlist cover and smoothly tint the ambient glow, sliders, active filter pills, stereo VU meters, and tonearm counterweight/gimbal rings.
-* **180° 3D Back-Cover Sleeve Flip:** Tap the centered record jacket on the shelf to flip it 180° in 3D and read its numbered back-cover tracklist, save/remove it from your Spotify Library (`♥`), or tap **SPIN**.
-* **Global Song, Album & Playlist Search:** Search across your library and the entire Spotify catalog—including individual **Songs** (which load their parent LP directly on that track).
-* **Recently Played, Liked Songs & Random Spin Roulette:** Browse **Recent** and **Liked** tabs when connected to Spotify, tap the **Random Spin (dice)** button for a roulette fling, or hide Demo records completely in Settings.
-* **"Now Spinning" Mini Vinyl Sleeve Stand:** Displays the square LP cover leaning on a minimalist stand in the right-side deck space alongside a subtle **Up Next** track whisper.
-* **Tactile Deck Upgrades & Expanded Settings:** Synthesized analog **Needle-Drop SFX**, **Sleep Timer** (`15m / 30m / 60m / End LP`), **Live Up Next Queue** tab, selectable **Plinth Surfaces** (`Matte / Dark Walnut / Brushed Silver`), **Platter Spin Feel** (`Realistic / Slow Drift`), configurable **Idle Desk Clock** (`Off / 12h / 24h`), **Auto-Play on Load**, **Haptics**, **Keep Screen Awake**, and **Immersive Full-Screen** toggles.
+* **Time-Synced Lyrics Sleeve Flip & Tap-to-Cue:** Tap the **"Now Spinning" mini vinyl sleeve stand** on the turntable to flip it 180° in 3D into live **time-synced LRC lyrics** (with a glowing `♪ LYRICS` badge whenever lyrics are available). Active lines auto-scroll in your album's accent color, and **tapping any lyric line drops the needle right onto that timestamp**.
+* **Vinyl & Tonearm Lock + Clear Acrylic Dust-Cover:** Tap the **Lock icon** next to the Back arrow (or enable **Auto-Lock Vinyl on Play** in Settings) to protect the spinning platter and tonearm from accidental touches while keeping Play/Pause, Skip, Scrub, Lyrics, and the Drawer active—complete with a subtle clear **Acrylic Dust-Cover** glass sheen over the deck.
+* **Floating "Now Spinning" Mini-Bar on the 3D Shelf:** Browse for your next record while music keeps playing and tap the floating spinning-disc pill in the bottom-right corner to jump straight back to the turntable.
+* **Night-Desk Idle Dimmer:** Optional late-night setting that gently dims screen brightness after 5 seconds idle and wakes instantly on touch.
+* **Spotify Shuffle Track-Title Sync Fix:** Eliminates shuffle title mismatches by syncing live track metadata (including market-relinked IDs and large 50+ song playlists) directly from Spotify's active player & queue instead of guessing local random indices.
+
+### Highlights from v3.0.0
+* **Full Album Cover Theme:** Real dominant & secondary colors dynamically extracted from every Spotify cover tint the ambient glow, sliders, active pills, VU meters, and tonearm rings.
+* **180° 3D Back-Cover Sleeve Flip on Shelf**, **Global Song/Album/Playlist Search**, **Recent & Liked Tabs**, **Random Spin Roulette**, **Needle-Drop SFX**, **Sleep Timer**, **Live Up Next Queue**, and **Matte / Dark Walnut / Brushed Silver Plinth Surfaces**.
 
 ---
 
@@ -23,7 +26,8 @@
 * **Tap to Flip Sleeve / Hold to Slide Vinyl Out & Spin:** Tap the centered cover to flip the 3D jacket to its back-cover tracklist; **tap & hold** to watch the vinyl disc slide smoothly out of the sleeve before dropping onto the turntable.
 
 ### 2. Immersive Desk Turntable
-* **Keep Screen Awake + Full-Screen Immersive Desk Display:** Configurable screen wake lock, auto-hidden system bars, 5-second idle chrome fade, and `12h / 24h` desk clock whisper.
+* **Keep Screen Awake + Full-Screen Immersive Desk Display:** Configurable screen wake lock, auto-hidden system bars, 5-second idle chrome fade, optional **Night-Desk Idle Dimmer**, and `12h / 24h` desk clock whisper.
+* **Vinyl Lock & Clear Acrylic Dust-Cover:** Prevents accidental platter scratches while handling your tablet.
 * **Two Vinyl Styles & Three Plinth Finishes:** Pair **Full-Bleed Picture Disc** or **Classic Grooved Vinyl** with **Minimal Matte**, **Dark Walnut**, or **Brushed Silver** plinth backdrops.
 * **Blocky Architectural Tonearm + Analog Needle-Drop SFX:** Sculptural brushed-metal bottom-right tonearm with album-tinted counterweight & gimbal accents—tap to lift/drop or drag across groove rings to cue tracks.
 * **Swipe-Up Tracklist, Live Queue & Deck Drawer (`^`):** Swipe up from the bottom-right tab for the **Tracklist** & **Live Up Next Queue**, **Spotify Connect Device Picker** (with `+ Wake This Tablet`), **Sleep Timer**, **Shuffle & Repeat**, **Master Volume**, **33⅓ / 45 RPM**, **±16% Quartz-Lock Pitch**, **Vinyl Warmth**, and stereo **VU meters**.
@@ -32,7 +36,7 @@
 
 ## Installing the Pre-Built APK
 
-1. Download **`Scratchify-v3.0.0.apk`** from the [Releases](../../releases) page (or build locally with `./gradlew assembleRelease`).
+1. Download **`Scratchify-v3.1.0.apk`** from the [Releases](../../releases) page (or build locally with `./gradlew assembleRelease`).
 2. Install on your Android tablet or phone (**Android 8.0+ / API 26+**).
 3. Launch **Scratchify**—curated Demo pressings work immediately offline, or connect your Spotify account in Settings!
 

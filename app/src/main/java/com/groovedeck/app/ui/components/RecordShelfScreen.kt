@@ -1,5 +1,6 @@
 package com.groovedeck.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -7,6 +8,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +44,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -60,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -102,6 +110,7 @@ import kotlin.random.Random
  * - High-velocity roulette fling with optional haptic ticks
  * - Tap centered cover for 180° 3D back-cover sleeve flip (tracklist + Save ♥ + Spin)
  * - Tap + Hold to slide vinyl out of sleeve and drop onto the Turntable
+ * - Floating "Now Spinning" mini-bar to jump right back to an active record
  */
 @Composable
 fun RecordShelfScreen(
@@ -115,6 +124,8 @@ fun RecordShelfScreen(
     onRequestAlbumColors: (VinylAlbum) -> Unit,
     onRandomSpin: () -> Unit,
     onOpenTurntableForAlbum: (VinylAlbum) -> Unit,
+    onResumeTurntable: () -> Unit,
+    onTogglePlayPause: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefreshSpotify: () -> Unit,
     modifier: Modifier = Modifier
@@ -846,6 +857,123 @@ fun RecordShelfScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        // Floating "Now Spinning" Mini-Bar in Bottom-Right so you can jump back to the active record
+        AnimatedVisibility(
+            visible = state.hasActiveDeckSession && (state.isActivelyPlaying || state.positionMs > 0L),
+            enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 2 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 22.dp, bottom = 16.dp)
+                .zIndex(230f)
+        ) {
+            val spinningAccent = Color(state.resolveAccentArgb(state.selectedAlbum))
+            NowSpinningShelfMiniBar(
+                album = state.selectedAlbum,
+                trackTitle = state.currentTrack?.title ?: state.selectedAlbum.title,
+                isPlaying = state.isActivelyPlaying,
+                platterAngleDeg = state.platterAngleDeg,
+                accentColor = spinningAccent,
+                onResumeTurntable = onResumeTurntable,
+                onTogglePlayPause = onTogglePlayPause
+            )
+        }
+    }
+}
+
+@Composable
+private fun NowSpinningShelfMiniBar(
+    album: VinylAlbum,
+    trackTitle: String,
+    isPlaying: Boolean,
+    platterAngleDeg: Float,
+    accentColor: Color,
+    onResumeTurntable: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGroovePalette.current
+    val onAccentText = if (accentColor.luminance() > 0.52f) Color(0xFF0B0A0C) else Color.White
+
+    Row(
+        modifier = modifier
+            .widthIn(min = 210.dp, max = 285.dp)
+            .shadow(
+                elevation = 16.dp,
+                shape = RoundedCornerShape(999.dp),
+                ambientColor = accentColor,
+                spotColor = Color.Black
+            )
+            .clip(RoundedCornerShape(999.dp))
+            .background(palette.surfaceGlassStrong)
+            .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+            .clickable(onClick = onResumeTurntable)
+            .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Miniature live-rotating vinyl disc thumbnail
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .rotate(platterAngleDeg)
+                .clip(CircleShape)
+                .border(1.dp, accentColor.copy(alpha = 0.7f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            AlbumArtworkSurface(
+                album = album,
+                showTextOverlay = false,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF0A0A0C))
+                    .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = if (isPlaying) "NOW SPINNING" else "ON PLATTER",
+                color = accentColor,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 8.sp,
+                letterSpacing = 1.sp,
+                maxLines = 1
+            )
+            Text(
+                text = trackTitle,
+                color = palette.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+                .clickable(onClick = onTogglePlayPause),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = onAccentText,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

@@ -131,6 +131,8 @@ fun GrooveDeckScreen(
                             onRequestAlbumColors = viewModel::requestAlbumColors,
                             onRandomSpin = viewModel::triggerRandomSpin,
                             onOpenTurntableForAlbum = viewModel::openTurntableForAlbum,
+                            onResumeTurntable = viewModel::resumeTurntableFromShelf,
+                            onTogglePlayPause = viewModel::toggleMotorAndPlay,
                             onOpenSettings = viewModel::openSettings,
                             onRefreshSpotify = viewModel::refreshSpotifyLibrary
                         )
@@ -141,6 +143,9 @@ fun GrooveDeckScreen(
                             state = state,
                             onBackToShelf = viewModel::returnToShelf,
                             onOpenSettings = viewModel::openSettings,
+                            onToggleVinylLock = viewModel::toggleVinylLock,
+                            onToggleSleeveLyrics = viewModel::toggleSleeveLyricsView,
+                            onSeekToLyricLine = viewModel::seekToLyricLine,
                             onPlatterTouchStart = viewModel::onPlatterTouchStart,
                             onPlatterRotateDrag = viewModel::onPlatterRotateDrag,
                             onPlatterTouchEnd = viewModel::onPlatterTouchEnd,
@@ -217,6 +222,8 @@ fun GrooveDeckScreen(
                     onToggleHaptics = viewModel::setHapticsEnabled,
                     onToggleNeedleDropSfx = viewModel::setNeedleDropSfxEnabled,
                     onToggleAutoPlayOnLoad = viewModel::setAutoPlayOnLoad,
+                    onToggleAutoLockVinyl = viewModel::setAutoLockVinylOnPlay,
+                    onToggleNightDeskDimmer = viewModel::setNightDeskDimmer,
                     onSelectDevice = viewModel::selectSpotifyDevice,
                     onRefreshDevices = viewModel::refreshSpotifyDevices,
                     onWakeThisDevice = { viewModel.wakeSpotifyOnThisDevice(context) },

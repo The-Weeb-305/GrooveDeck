@@ -21,8 +21,13 @@ data class SpotifyPlaybackSnapshot(
     val progressMs: Long,
     val durationMs: Long,
     val trackId: String?,
+    val linkedFromTrackId: String? = null,
+    val trackUri: String? = null,
+    val trackTitle: String? = null,
+    val artistName: String? = null,
     val albumId: String?,
-    val deviceName: String?
+    val deviceName: String?,
+    val shuffleState: Boolean? = null
 )
 
 /**
@@ -196,8 +201,8 @@ class SpotifyApiClient(
             }
         }
 
-    suspend fun getLikedSongsAlbum(limit: Int = 30): Result<VinylAlbum?> =
-        authedGet("/me/tracks?limit=${limit.coerceIn(1, 40)}") { raw ->
+    suspend fun getLikedSongsAlbum(limit: Int = 50): Result<VinylAlbum?> =
+        authedGet("/me/tracks?limit=${limit.coerceIn(1, 50)}") { raw ->
             val items = JSONObject(raw).optJSONArray("items") ?: return@authedGet null
             if (items.length() == 0) return@authedGet null
             var firstCover: String? = null
@@ -243,13 +248,14 @@ class SpotifyApiClient(
             )
         }
 
-    suspend fun getPlaylistTracks(playlistSpotifyId: String, limit: Int = 30): Result<List<VinylTrack>> {
-        val primary = authedGet("/playlists/$playlistSpotifyId/items?limit=$limit") { raw ->
+    suspend fun getPlaylistTracks(playlistSpotifyId: String, limit: Int = 50): Result<List<VinylTrack>> {
+        val safeLimit = limit.coerceIn(1, 50)
+        val primary = authedGet("/playlists/$playlistSpotifyId/items?limit=$safeLimit") { raw ->
             parsePlaylistTracksJson(raw, playlistSpotifyId)
         }
         if (primary.isSuccess && primary.getOrNull()?.isNotEmpty() == true) return primary
 
-        return authedGet("/playlists/$playlistSpotifyId/tracks?limit=$limit") { raw ->
+        return authedGet("/playlists/$playlistSpotifyId/tracks?limit=$safeLimit") { raw ->
             parsePlaylistTracksJson(raw, playlistSpotifyId)
         }
     }
@@ -494,13 +500,19 @@ class SpotifyApiClient(
                 val item = json.optJSONObject("item")
                 val album = item?.optJSONObject("album")
                 val device = json.optJSONObject("device")
+                val linkedFromId = item?.optJSONObject("linked_from")?.optString("id")?.takeIf { it.isNotBlank() }
                 SpotifyPlaybackSnapshot(
                     isPlaying = json.optBoolean("is_playing", false),
                     progressMs = json.optLong("progress_ms", 0L),
                     durationMs = item?.optLong("duration_ms", 180_000L) ?: 180_000L,
-                    trackId = item?.optString("id"),
-                    albumId = album?.optString("id"),
-                    deviceName = device?.optString("name")
+                    trackId = item?.optString("id")?.takeIf { it.isNotBlank() },
+                    linkedFromTrackId = linkedFromId,
+                    trackUri = item?.optString("uri")?.takeIf { it.isNotBlank() },
+                    trackTitle = item?.optString("name")?.takeIf { it.isNotBlank() },
+                    artistName = item?.let { parseArtists(it.optJSONArray("artists")) },
+                    albumId = album?.optString("id")?.takeIf { it.isNotBlank() },
+                    deviceName = device?.optString("name")?.takeIf { it.isNotBlank() },
+                    shuffleState = if (json.has("shuffle_state")) json.optBoolean("shuffle_state") else null
                 )
             }
         }

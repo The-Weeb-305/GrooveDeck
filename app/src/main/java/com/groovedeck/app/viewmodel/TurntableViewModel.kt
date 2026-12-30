@@ -9,11 +9,13 @@ import androidx.lifecycle.viewModelScope
 import com.groovedeck.app.audio.NeedleDropSfx
 import com.groovedeck.app.audio.TurntablePhysics
 import com.groovedeck.app.audio.VinylAudioEngine
+import com.groovedeck.app.lyrics.LyricsClient
 import com.groovedeck.app.model.AppScreen
 import com.groovedeck.app.model.DeckSettings
 import com.groovedeck.app.model.DemoCatalog
 import com.groovedeck.app.model.DemoSynthStyle
 import com.groovedeck.app.model.DeskClockMode
+import com.groovedeck.app.model.LyricsUiState
 import com.groovedeck.app.model.PlaybackSource
 import com.groovedeck.app.model.PlinthSurface
 import com.groovedeck.app.model.RepeatMode
@@ -30,6 +32,7 @@ import com.groovedeck.app.model.VinylStyle
 import com.groovedeck.app.model.VinylTrack
 import com.groovedeck.app.spotify.SpotifyApiClient
 import com.groovedeck.app.spotify.SpotifyAuthManager
+import com.groovedeck.app.spotify.SpotifyPlaybackSnapshot
 import com.groovedeck.app.ui.theme.AlbumColorExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +54,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     private val audioEngine = VinylAudioEngine()
     private val authManager = SpotifyAuthManager(application)
     private val spotifyApi = SpotifyApiClient(authManager)
+    private val lyricsClient = LyricsClient()
     private val uiPrefs = application.getSharedPreferences("groovedeck_ui_prefs", Context.MODE_PRIVATE)
     private val inflightColorUrls = ConcurrentHashMap.newKeySet<String>()
 
@@ -63,15 +67,19 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<TurntableUiState> = _uiState.asStateFlow()
 
     private var spotifyPollJob: Job? = null
+    private var spotifySyncBurstJob: Job? = null
+    private var lyricsFetchJob: Job? = null
     private var toastJob: Job? = null
     private var searchJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var lastScratchTouchTimeNs: Long = 0L
+    private var lastTrackEndSpotifySyncMs: Long = 0L
 
     init {
         audioEngine.start()
         loadDemoTrackAsync(DemoCatalog.items.first(), 0, resetCursor = true)
         refreshUpNextQueue()
+        refreshLyricsForActiveTrack()
         startPhysicsLoop()
 
         if (authManager.hasSession() && authManager.getClientId().isNotBlank()) {
@@ -120,7 +128,9 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             hapticsEnabled = uiPrefs.getBoolean("haptics_enabled", true),
             needleDropSfxEnabled = uiPrefs.getBoolean("needle_drop_sfx_enabled", true),
             autoPlayOnLoad = uiPrefs.getBoolean("auto_play_on_load", true),
-            spinSpeedFeel = spinFeel
+            spinSpeedFeel = spinFeel,
+            autoLockVinylOnPlay = uiPrefs.getBoolean("auto_lock_vinyl_on_play", false),
+            nightDeskDimmer = uiPrefs.getBoolean("night_desk_dimmer", false)
         )
     }
 
@@ -137,6 +147,8 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             .putBoolean("needle_drop_sfx_enabled", settings.needleDropSfxEnabled)
             .putBoolean("auto_play_on_load", settings.autoPlayOnLoad)
             .putString("spin_speed_feel", settings.spinSpeedFeel.name)
+            .putBoolean("auto_lock_vinyl_on_play", settings.autoLockVinylOnPlay)
+            .putBoolean("night_desk_dimmer", settings.nightDeskDimmer)
             .apply()
     }
 
@@ -169,6 +181,106 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     fun setNeedleDropSfxEnabled(enabled: Boolean) = updateSettings { it.copy(needleDropSfxEnabled = enabled) }
     fun setAutoPlayOnLoad(enabled: Boolean) = updateSettings { it.copy(autoPlayOnLoad = enabled) }
     fun setSpinSpeedFeel(feel: SpinSpeedFeel) = updateSettings { it.copy(spinSpeedFeel = feel) }
+    fun setAutoLockVinylOnPlay(enabled: Boolean) = updateSettings { it.copy(autoLockVinylOnPlay = enabled) }
+    fun setNightDeskDimmer(enabled: Boolean) = updateSettings { it.copy(nightDeskDimmer = enabled) }
+
+    // --- Vinyl Lock & Synced Lyrics ---
+
+    fun toggleVinylLock() {
+        val nextLocked = !_uiState.value.isVinylLocked
+        _uiState.update {
+            it.copy(
+                isVinylLocked = nextLocked,
+                isScratching = if (nextLocked) false else it.isScratching,
+                scratchRate = if (nextLocked) 0f else it.scratchRate,
+                isDraggingTonearm = if (nextLocked) false else it.isDraggingTonearm
+            )
+        }
+        showToast(
+            if (nextLocked) "Dust cover locked — vinyl & tonearm protected"
+            else "Dust cover unlocked"
+        )
+    }
+
+    fun toggleSleeveLyricsView() {
+        _uiState.update { it.copy(showLyricsOnSleeve = !it.showLyricsOnSleeve) }
+    }
+
+    fun seekToLyricLine(timeMs: Long) {
+        if (timeMs < 0L) return
+        val state = _uiState.value
+        val wasPlaying = state.isActivelyPlaying
+        val wasArmDown = state.isTonearmOnRecord
+        seekToPositionMs(timeMs, commitRemote = true)
+        if (!wasPlaying) {
+            _uiState.update {
+                it.copy(
+                    isMotorOn = true,
+                    isTonearmOnRecord = true
+                )
+            }
+            if (!wasArmDown) {
+                maybePlayNeedleDropSfx()
+            }
+            if (state.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
+                playCurrentSpotifyTrack()
+            }
+        }
+    }
+
+    private fun refreshLyricsForActiveTrack() {
+        val state = _uiState.value
+        val track = state.currentTrack
+        if (state.selectedAlbum.isDemo) {
+            lyricsFetchJob?.cancel()
+            _uiState.update {
+                it.copy(lyricsState = LyricsUiState.Unavailable(isInstrumental = true))
+            }
+            return
+        }
+        if (track == null || track.id.endsWith("-loading")) {
+            _uiState.update { it.copy(lyricsState = LyricsUiState.Loading) }
+            return
+        }
+
+        val artistName = track.artist.ifBlank { state.selectedAlbum.artist }
+        val albumTitle = state.selectedAlbum.title
+        if (lyricsClient.hasCachedResult(track.title, artistName)) {
+            val cached = lyricsClient.getCached(track.title, artistName)
+            val resolvedState = if (cached != null && !cached.isInstrumental && cached.lines.isNotEmpty()) {
+                LyricsUiState.Loaded(cached)
+            } else {
+                LyricsUiState.Unavailable(isInstrumental = cached?.isInstrumental == true)
+            }
+            _uiState.update { it.copy(lyricsState = resolvedState) }
+            return
+        }
+
+        lyricsFetchJob?.cancel()
+        _uiState.update { it.copy(lyricsState = LyricsUiState.Loading) }
+        val expectedTitle = track.title
+        lyricsFetchJob = viewModelScope.launch {
+            val fetched = lyricsClient.fetchLyrics(
+                trackTitle = track.title,
+                artistName = artistName,
+                albumTitle = albumTitle,
+                durationMs = track.durationMs
+            ).getOrNull()
+
+            _uiState.update { current ->
+                if (current.currentTrack?.title != expectedTitle) {
+                    current
+                } else {
+                    val nextLyricsState = if (fetched != null && !fetched.isInstrumental && fetched.lines.isNotEmpty()) {
+                        LyricsUiState.Loaded(fetched)
+                    } else {
+                        LyricsUiState.Unavailable(isInstrumental = fetched?.isInstrumental == true)
+                    }
+                    current.copy(lyricsState = nextLyricsState)
+                }
+            }
+        }
+    }
 
     private fun maybePlayNeedleDropSfx() {
         val state = _uiState.value
@@ -204,6 +316,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                 var nextSleepRemaining = current.sleepTimerRemainingMs
                 var didChangeTrackInLoop = false
                 var reachedSleepEndOfAlbum = false
+                var shouldSyncSpotifyAtTrackEnd = false
 
                 if (current.isScratching) {
                     val idleSinceTouchSec = (nowNs - lastScratchTouchTimeNs) / 1_000_000_000f
@@ -230,62 +343,71 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                     nextVelocity / RpmMode.RPM_33.degreesPerSecond
                 }
 
-                val track = current.selectedAlbum.tracks.getOrNull(nextTrackIndex)
-                val trackDuration = track?.durationMs ?: current.durationMs
+                val activeTrack = current.currentTrack
+                val trackDuration = (activeTrack?.durationMs ?: current.durationMs).coerceAtLeast(1L)
                 if (!current.isScratching && !current.isDraggingTonearm && nextTonearmDown && abs(audioRate) > 0.01f) {
                     nextPosMs += (dt * 1000f * audioRate).toLong()
                     if (nextPosMs >= trackDuration) {
-                        val trackCount = current.selectedAlbum.tracks.size.coerceAtLeast(1)
-                        val isAtLastTrack = nextTrackIndex >= current.selectedAlbum.tracks.lastIndex
-                        when {
-                            current.sleepTimerOption == SleepTimerOption.END_OF_ALBUM && isAtLastTrack -> {
+                        val isAtLastTrack = nextTrackIndex >= current.selectedAlbum.tracks.lastIndex &&
+                            current.liveSpotifyTrackOverride == null
+
+                        if (current.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
+                            // Never guess a local random index on Spotify Connect—let Spotify's real playback state drive track title!
+                            if (current.sleepTimerOption == SleepTimerOption.END_OF_ALBUM && !current.isShuffled && isAtLastTrack) {
                                 nextPosMs = trackDuration
                                 nextTonearmDown = false
                                 nextMotorOn = false
                                 nextSleepOption = SleepTimerOption.OFF
                                 nextSleepRemaining = 0L
                                 reachedSleepEndOfAlbum = true
-                                if (current.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
-                                    pauseSpotifyRemote()
+                                pauseSpotifyRemote()
+                            } else {
+                                nextPosMs = trackDuration
+                                val nowMs = SystemClock.elapsedRealtime()
+                                if (nowMs - lastTrackEndSpotifySyncMs > 1200L) {
+                                    lastTrackEndSpotifySyncMs = nowMs
+                                    shouldSyncSpotifyAtTrackEnd = true
                                 }
                             }
-                            current.repeatMode == RepeatMode.TRACK -> {
-                                nextPosMs = 0L
-                                if (current.playbackSource == PlaybackSource.DEMO_ENGINE) {
+                        } else {
+                            // Deterministic local Demo Engine track progression
+                            val trackCount = current.selectedAlbum.tracks.size.coerceAtLeast(1)
+                            when {
+                                current.sleepTimerOption == SleepTimerOption.END_OF_ALBUM && isAtLastTrack -> {
+                                    nextPosMs = trackDuration
+                                    nextTonearmDown = false
+                                    nextMotorOn = false
+                                    nextSleepOption = SleepTimerOption.OFF
+                                    nextSleepRemaining = 0L
+                                    reachedSleepEndOfAlbum = true
+                                }
+                                current.repeatMode == RepeatMode.TRACK -> {
+                                    nextPosMs = 0L
                                     loadDemoTrackAsync(current.selectedAlbum, nextTrackIndex, resetCursor = true)
                                 }
-                            }
-                            current.isShuffled && trackCount > 1 -> {
-                                val candidates = (0 until trackCount).filter { it != nextTrackIndex }
-                                nextTrackIndex = candidates[Random.nextInt(candidates.size)]
-                                nextPosMs = 0L
-                                didChangeTrackInLoop = true
-                                if (current.playbackSource == PlaybackSource.DEMO_ENGINE) {
+                                current.isShuffled && trackCount > 1 -> {
+                                    val candidates = (0 until trackCount).filter { it != nextTrackIndex }
+                                    nextTrackIndex = candidates[Random.nextInt(candidates.size)]
+                                    nextPosMs = 0L
+                                    didChangeTrackInLoop = true
                                     loadDemoTrackAsync(current.selectedAlbum, nextTrackIndex, resetCursor = true)
                                 }
-                            }
-                            nextTrackIndex < current.selectedAlbum.tracks.lastIndex -> {
-                                nextTrackIndex += 1
-                                nextPosMs = 0L
-                                didChangeTrackInLoop = true
-                                if (current.playbackSource == PlaybackSource.DEMO_ENGINE) {
+                                nextTrackIndex < current.selectedAlbum.tracks.lastIndex -> {
+                                    nextTrackIndex += 1
+                                    nextPosMs = 0L
+                                    didChangeTrackInLoop = true
                                     loadDemoTrackAsync(current.selectedAlbum, nextTrackIndex, resetCursor = true)
                                 }
-                            }
-                            current.repeatMode == RepeatMode.ALBUM -> {
-                                nextTrackIndex = 0
-                                nextPosMs = 0L
-                                didChangeTrackInLoop = true
-                                if (current.playbackSource == PlaybackSource.DEMO_ENGINE) {
+                                current.repeatMode == RepeatMode.ALBUM -> {
+                                    nextTrackIndex = 0
+                                    nextPosMs = 0L
+                                    didChangeTrackInLoop = true
                                     loadDemoTrackAsync(current.selectedAlbum, 0, resetCursor = true)
                                 }
-                            }
-                            else -> {
-                                nextPosMs = trackDuration
-                                nextTonearmDown = false
-                                nextMotorOn = false
-                                if (current.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
-                                    pauseSpotifyRemote()
+                                else -> {
+                                    nextPosMs = trackDuration
+                                    nextTonearmDown = false
+                                    nextMotorOn = false
                                 }
                             }
                         }
@@ -327,7 +449,11 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
 
-                val updatedDuration = current.selectedAlbum.tracks.getOrNull(nextTrackIndex)?.durationMs ?: trackDuration
+                val updatedDuration = if (current.liveSpotifyTrackOverride != null) {
+                    current.liveSpotifyTrackOverride.durationMs
+                } else {
+                    current.selectedAlbum.tracks.getOrNull(nextTrackIndex)?.durationMs ?: trackDuration
+                }
 
                 _uiState.update { state ->
                     state.copy(
@@ -349,6 +475,10 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
 
                 if (didChangeTrackInLoop) {
                     refreshUpNextQueue()
+                    refreshLyricsForActiveTrack()
+                }
+                if (shouldSyncSpotifyAtTrackEnd) {
+                    scheduleSpotifySyncBurst(firstDelayMs = 180L, secondDelayMs = 850L)
                 }
                 if (reachedSleepEndOfAlbum) {
                     showToast("Sleep timer: end of record reached.")
@@ -503,7 +633,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         requestAlbumColors(album)
         val prevState = _uiState.value
         val targetSource = if (album.isDemo) PlaybackSource.DEMO_ENGINE else PlaybackSource.SPOTIFY_CONNECT
-        val isSameAlbum = prevState.selectedAlbum.id == album.id
+        val isSameAlbum = prevState.selectedAlbum.id == album.id && prevState.hasActiveDeckSession
         val needsFetch = needsTrackFetch(album)
 
         val resolvedStartIdx = when {
@@ -515,6 +645,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         val shouldAutoPlay = prevState.settings.autoPlayOnLoad
         val motorOn = if (isSameAlbum && prevState.isActivelyPlaying) true else shouldAutoPlay
         val armDown = if (isSameAlbum && prevState.isActivelyPlaying) true else shouldAutoPlay
+        val autoLock = if (prevState.settings.autoLockVinylOnPlay) true else if (isSameAlbum) prevState.isVinylLocked else false
         val initialGroove = if (isSameAlbum) {
             prevState.grooveProgress
         } else {
@@ -524,15 +655,18 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 activeScreen = AppScreen.TURNTABLE,
+                hasActiveDeckSession = true,
                 isSleeveFlipped = false,
                 playbackSource = targetSource,
                 selectedAlbum = album,
                 currentTrackIndex = resolvedStartIdx,
+                liveSpotifyTrackOverride = if (isSameAlbum) it.liveSpotifyTrackOverride else null,
                 positionMs = if (isSameAlbum) it.positionMs else 0L,
                 durationMs = if (isSameAlbum) it.durationMs else (startTrack?.durationMs ?: 180_000L),
                 grooveProgress = initialGroove,
                 isMotorOn = motorOn,
-                isTonearmOnRecord = armDown
+                isTonearmOnRecord = armDown,
+                isVinylLocked = autoLock
             )
         }
 
@@ -540,8 +674,11 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             maybePlayNeedleDropSfx()
         }
 
+        refreshLyricsForActiveTrack()
+
         if (album.isDemo) {
             spotifyPollJob?.cancel()
+            spotifySyncBurstJob?.cancel()
             if (!isSameAlbum && prevState.playbackSource == PlaybackSource.SPOTIFY_CONNECT && prevState.isActivelyPlaying) {
                 pauseSpotifyRemote()
             }
@@ -549,8 +686,8 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             refreshUpNextQueue()
         } else {
             ensureTracksLoaded(album)
-            if (motorOn && armDown) {
-                val spotifyStartIndex = if (!isSameAlbum && needsFetch) {
+            if (motorOn && armDown && !isSameAlbum) {
+                val spotifyStartIndex = if (needsFetch) {
                     album.initialTrackIndex
                 } else {
                     resolvedStartIdx
@@ -561,6 +698,15 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             }
             startSpotifyPolling()
             refreshUpNextQueue()
+        }
+    }
+
+    fun resumeTurntableFromShelf() {
+        _uiState.update {
+            it.copy(
+                activeScreen = AppScreen.TURNTABLE,
+                isSleeveFlipped = false
+            )
         }
     }
 
@@ -587,7 +733,6 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         val albumUri = if (album.uri.startsWith("spotify:album:")) album.uri else "spotify:album:$rawId"
         val wasSaved = state.isAlbumSavedInSpotify(album)
 
-        // Optimistic update
         _uiState.update { current ->
             val updatedIds = if (wasSaved) {
                 current.savedAlbumIds - rawId - album.id
@@ -624,7 +769,6 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                     else "Saved to Spotify Library ♥"
                 )
             }.onFailure { err ->
-                // Revert optimistic savedAlbumIds
                 _uiState.update { current ->
                     val reverted = if (wasSaved) current.savedAlbumIds + rawId else current.savedAlbumIds - rawId
                     current.copy(savedAlbumIds = reverted)
@@ -717,20 +861,21 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        if (current.upNextQueue.isEmpty() && localFallback.isNotEmpty()) {
+        if (current.upNextQueue.isEmpty() && localFallback.isNotEmpty() && !current.isShuffled) {
             _uiState.update { it.copy(upNextQueue = localFallback) }
         }
         viewModelScope.launch {
             spotifyApi.getPlaybackQueue()
                 .onSuccess { remoteQueue ->
                     _uiState.update { state ->
-                        val fallback = computeLocalUpNext(state)
+                        val fallback = if (state.isShuffled) emptyList() else computeLocalUpNext(state)
                         state.copy(upNextQueue = remoteQueue.ifEmpty { fallback })
                     }
                 }
                 .onFailure {
                     _uiState.update { state ->
-                        state.copy(upNextQueue = computeLocalUpNext(state))
+                        val fallback = if (state.isShuffled) emptyList() else computeLocalUpNext(state)
+                        state.copy(upNextQueue = fallback)
                     }
                 }
         }
@@ -744,6 +889,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         val turningOn = !(state.isMotorOn && state.isTonearmOnRecord)
         _uiState.update {
             it.copy(
+                hasActiveDeckSession = true,
                 isMotorOn = turningOn,
                 isTonearmOnRecord = turningOn || it.isTonearmOnRecord
             )
@@ -761,38 +907,100 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         val tracks = state.selectedAlbum.tracks
         if (tracks.isEmpty()) return
 
-        val nextIdx = if (state.isShuffled && tracks.size > 1) {
-            val pool = tracks.indices.filter { it != state.currentTrackIndex }
-            pool[Random.nextInt(pool.size)]
-        } else {
-            (state.currentTrackIndex + 1) % tracks.size
-        }
-
-        val nextTrack = tracks[nextIdx]
-        val groove = TurntablePhysics.trackPositionToGrooveProgress(state.selectedAlbum, nextIdx, 0L)
-        _uiState.update {
-            it.copy(
-                currentTrackIndex = nextIdx,
-                positionMs = 0L,
-                durationMs = nextTrack.durationMs,
-                grooveProgress = groove,
-                isMotorOn = true,
-                isTonearmOnRecord = true
-            )
-        }
-
         if (state.playbackSource == PlaybackSource.DEMO_ENGINE) {
+            val nextIdx = if (state.isShuffled && tracks.size > 1) {
+                val pool = tracks.indices.filter { it != state.currentTrackIndex }
+                pool[Random.nextInt(pool.size)]
+            } else {
+                (state.currentTrackIndex + 1) % tracks.size
+            }
+            val nextTrack = tracks[nextIdx]
+            val groove = TurntablePhysics.trackPositionToGrooveProgress(state.selectedAlbum, nextIdx, 0L)
+            _uiState.update {
+                it.copy(
+                    currentTrackIndex = nextIdx,
+                    liveSpotifyTrackOverride = null,
+                    positionMs = 0L,
+                    durationMs = nextTrack.durationMs,
+                    grooveProgress = groove,
+                    isMotorOn = true,
+                    isTonearmOnRecord = true
+                )
+            }
             loadDemoTrackAsync(state.selectedAlbum, nextIdx, resetCursor = true)
             refreshUpNextQueue()
-        } else {
-            viewModelScope.launch {
-                spotifyApi.skipNext(resolveDeviceId())
-                    .onSuccess { refreshUpNextQueue() }
-                    .onFailure {
-                        playCurrentSpotifyTrack()
-                        refreshUpNextQueue()
+            refreshLyricsForActiveTrack()
+            return
+        }
+
+        // Spotify Connect: when shuffled, use Spotify's real queue head (never invent a local random track!)
+        if (state.isShuffled || state.liveSpotifyTrackOverride != null) {
+            val queuedNext = state.upNextQueue.firstOrNull()
+            val matchedQueueIdx = if (queuedNext != null) {
+                findMatchingAlbumTrackIndex(tracks, queuedNext.id, null, queuedNext.uri, queuedNext.title)
+            } else -1
+
+            _uiState.update { current ->
+                when {
+                    matchedQueueIdx >= 0 -> {
+                        val t = tracks[matchedQueueIdx]
+                        current.copy(
+                            currentTrackIndex = matchedQueueIdx,
+                            liveSpotifyTrackOverride = null,
+                            positionMs = 0L,
+                            durationMs = t.durationMs,
+                            grooveProgress = TurntablePhysics.trackPositionToGrooveProgress(
+                                current.selectedAlbum,
+                                matchedQueueIdx,
+                                0L
+                            ),
+                            isMotorOn = true,
+                            isTonearmOnRecord = true
+                        )
                     }
+                    queuedNext != null -> current.copy(
+                        liveSpotifyTrackOverride = queuedNext,
+                        positionMs = 0L,
+                        durationMs = queuedNext.durationMs,
+                        isMotorOn = true,
+                        isTonearmOnRecord = true
+                    )
+                    else -> current.copy(
+                        positionMs = 0L,
+                        isMotorOn = true,
+                        isTonearmOnRecord = true
+                    )
+                }
             }
+            if (queuedNext != null) {
+                refreshLyricsForActiveTrack()
+            }
+        } else {
+            val nextIdx = (state.currentTrackIndex + 1) % tracks.size
+            val nextTrack = tracks[nextIdx]
+            val groove = TurntablePhysics.trackPositionToGrooveProgress(state.selectedAlbum, nextIdx, 0L)
+            _uiState.update {
+                it.copy(
+                    currentTrackIndex = nextIdx,
+                    liveSpotifyTrackOverride = null,
+                    positionMs = 0L,
+                    durationMs = nextTrack.durationMs,
+                    grooveProgress = groove,
+                    isMotorOn = true,
+                    isTonearmOnRecord = true
+                )
+            }
+            refreshLyricsForActiveTrack()
+        }
+
+        viewModelScope.launch {
+            spotifyApi.skipNext(resolveDeviceId())
+                .onSuccess {
+                    scheduleSpotifySyncBurst(firstDelayMs = 260L, secondDelayMs = 950L)
+                }
+                .onFailure {
+                    playCurrentSpotifyTrack()
+                }
         }
     }
 
@@ -806,32 +1014,61 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val prevIdx = if (state.currentTrackIndex > 0) state.currentTrackIndex - 1 else tracks.lastIndex
-        val prevTrack = tracks[prevIdx]
-        val groove = TurntablePhysics.trackPositionToGrooveProgress(state.selectedAlbum, prevIdx, 0L)
-        _uiState.update {
-            it.copy(
-                currentTrackIndex = prevIdx,
-                positionMs = 0L,
-                durationMs = prevTrack.durationMs,
-                grooveProgress = groove,
-                isMotorOn = true,
-                isTonearmOnRecord = true
-            )
-        }
-
         if (state.playbackSource == PlaybackSource.DEMO_ENGINE) {
+            val prevIdx = if (state.currentTrackIndex > 0) state.currentTrackIndex - 1 else tracks.lastIndex
+            val prevTrack = tracks[prevIdx]
+            val groove = TurntablePhysics.trackPositionToGrooveProgress(state.selectedAlbum, prevIdx, 0L)
+            _uiState.update {
+                it.copy(
+                    currentTrackIndex = prevIdx,
+                    liveSpotifyTrackOverride = null,
+                    positionMs = 0L,
+                    durationMs = prevTrack.durationMs,
+                    grooveProgress = groove,
+                    isMotorOn = true,
+                    isTonearmOnRecord = true
+                )
+            }
             loadDemoTrackAsync(state.selectedAlbum, prevIdx, resetCursor = true)
             refreshUpNextQueue()
-        } else {
-            viewModelScope.launch {
-                spotifyApi.skipPrevious(resolveDeviceId())
-                    .onSuccess { refreshUpNextQueue() }
-                    .onFailure {
-                        playCurrentSpotifyTrack()
-                        refreshUpNextQueue()
-                    }
+            refreshLyricsForActiveTrack()
+            return
+        }
+
+        if (!state.isShuffled && state.liveSpotifyTrackOverride == null) {
+            val prevIdx = if (state.currentTrackIndex > 0) state.currentTrackIndex - 1 else tracks.lastIndex
+            val prevTrack = tracks[prevIdx]
+            val groove = TurntablePhysics.trackPositionToGrooveProgress(state.selectedAlbum, prevIdx, 0L)
+            _uiState.update {
+                it.copy(
+                    currentTrackIndex = prevIdx,
+                    liveSpotifyTrackOverride = null,
+                    positionMs = 0L,
+                    durationMs = prevTrack.durationMs,
+                    grooveProgress = groove,
+                    isMotorOn = true,
+                    isTonearmOnRecord = true
+                )
             }
+            refreshLyricsForActiveTrack()
+        } else {
+            _uiState.update {
+                it.copy(
+                    positionMs = 0L,
+                    isMotorOn = true,
+                    isTonearmOnRecord = true
+                )
+            }
+        }
+
+        viewModelScope.launch {
+            spotifyApi.skipPrevious(resolveDeviceId())
+                .onSuccess {
+                    scheduleSpotifySyncBurst(firstDelayMs = 260L, secondDelayMs = 950L)
+                }
+                .onFailure {
+                    playCurrentSpotifyTrack()
+                }
         }
     }
 
@@ -865,7 +1102,11 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         if (_uiState.value.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
             viewModelScope.launch {
                 spotifyApi.setShuffle(next, resolveDeviceId())
-                    .onSuccess { refreshUpNextQueue() }
+                    .onSuccess {
+                        delay(250L)
+                        refreshUpNextQueue()
+                        syncSpotifyPlaybackOnce()
+                    }
                     .onFailure { showToast(it.message ?: "Shuffle failed") }
             }
         } else {
@@ -965,6 +1206,9 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         if (state.spotifyState !is SpotifyConnectionState.Connected) return
         viewModelScope.launch {
             refreshDevicesAndMaybeSelectLocal()
+            if (state.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
+                syncSpotifyPlaybackOnce()
+            }
             if (pendingSelectLocalDevice) {
                 delay(1600L)
                 refreshDevicesAndMaybeSelectLocal()
@@ -1014,10 +1258,12 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun toggleTonearm() {
+        if (_uiState.value.isVinylLocked) return
         val state = _uiState.value
         val dropping = !state.isTonearmOnRecord
         _uiState.update {
             it.copy(
+                hasActiveDeckSession = true,
                 isTonearmOnRecord = dropping,
                 isMotorOn = if (dropping) true else it.isMotorOn
             )
@@ -1047,11 +1293,13 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onPlatterTouchStart() {
+        if (_uiState.value.isVinylLocked) return
         lastScratchTouchTimeNs = System.nanoTime()
         _uiState.update { it.copy(isScratching = true, scratchRate = 0f) }
     }
 
     fun onPlatterRotateDrag(deltaDeg: Float, dtSeconds: Float) {
+        if (_uiState.value.isVinylLocked) return
         lastScratchTouchTimeNs = System.nanoTime()
         val state = _uiState.value
         val nominalDegPerSec = state.rpmMode.degreesPerSecond
@@ -1077,6 +1325,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onPlatterTouchEnd() {
+        if (_uiState.value.isVinylLocked) return
         val state = _uiState.value
         _uiState.update { it.copy(isScratching = false, scratchRate = 0f) }
         if (state.playbackSource == PlaybackSource.SPOTIFY_CONNECT && state.isTonearmOnRecord) {
@@ -1088,10 +1337,12 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onTonearmDragStart() {
+        if (_uiState.value.isVinylLocked) return
         _uiState.update { it.copy(isDraggingTonearm = true) }
     }
 
     fun onTonearmDragProgress(grooveProgress: Float) {
+        if (_uiState.value.isVinylLocked) return
         val clamped = grooveProgress.coerceIn(0f, 0.995f)
         val state = _uiState.value
         val (trackIdx, trackPos) = TurntablePhysics.grooveProgressToTrackPosition(state.selectedAlbum, clamped)
@@ -1102,6 +1353,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                 isTonearmOnRecord = true,
                 grooveProgress = clamped,
                 currentTrackIndex = trackIdx,
+                liveSpotifyTrackOverride = null,
                 positionMs = trackPos,
                 durationMs = trackDur
             )
@@ -1109,6 +1361,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onTonearmDragEnd(droppedOnRecord: Boolean) {
+        if (_uiState.value.isVinylLocked) return
         val state = _uiState.value
         _uiState.update {
             it.copy(
@@ -1127,6 +1380,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                 playCurrentSpotifyTrack()
             }
             refreshUpNextQueue()
+            refreshLyricsForActiveTrack()
         } else if (state.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
             pauseSpotifyRemote()
         }
@@ -1139,7 +1393,9 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         val groove = TurntablePhysics.trackPositionToGrooveProgress(state.selectedAlbum, trackIndex, 0L)
         _uiState.update {
             it.copy(
+                hasActiveDeckSession = true,
                 currentTrackIndex = trackIndex,
+                liveSpotifyTrackOverride = null,
                 positionMs = 0L,
                 durationMs = track.durationMs,
                 grooveProgress = groove,
@@ -1150,11 +1406,12 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         if (!wasTonearmDown) {
             maybePlayNeedleDropSfx()
         }
+        refreshLyricsForActiveTrack()
         if (state.playbackSource == PlaybackSource.DEMO_ENGINE) {
             loadDemoTrackAsync(state.selectedAlbum, trackIndex, resetCursor = true)
             refreshUpNextQueue()
         } else {
-            playCurrentSpotifyTrack()
+            playCurrentSpotifyTrack(trackIndexOverride = trackIndex)
             refreshUpNextQueue()
         }
     }
@@ -1209,6 +1466,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun disconnectSpotify() {
         spotifyPollJob?.cancel()
+        spotifySyncBurstJob?.cancel()
         authManager.disconnect()
         val demoItems = DemoCatalog.items
         _uiState.update {
@@ -1227,6 +1485,8 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                 shelfIndex = 0,
                 isSleeveFlipped = false,
                 currentTrackIndex = 0,
+                liveSpotifyTrackOverride = null,
+                hasActiveDeckSession = false,
                 positionMs = 0L,
                 durationMs = demoItems.first().tracks.first().durationMs,
                 isMotorOn = false,
@@ -1235,6 +1495,7 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         }
         loadDemoTrackAsync(demoItems.first(), 0, resetCursor = true)
         refreshUpNextQueue()
+        refreshLyricsForActiveTrack()
         showToast("Disconnected from Spotify.")
     }
 
@@ -1331,15 +1592,36 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             )
             val isSelected = state.selectedAlbum.id == target.id
             val nextTrackIdx = if (isSelected) {
-                if (wasPlaceholder && state.currentTrackIndex == 0 && target.initialTrackIndex > 0) {
-                    target.initialTrackIndex.coerceIn(0, loadedTracks.lastIndex)
-                } else {
-                    state.currentTrackIndex.coerceIn(0, loadedTracks.lastIndex)
+                val liveOverride = state.liveSpotifyTrackOverride
+                val matchedOverrideIdx = if (liveOverride != null) {
+                    findMatchingAlbumTrackIndex(
+                        loadedTracks,
+                        liveOverride.id,
+                        null,
+                        liveOverride.uri,
+                        liveOverride.title
+                    )
+                } else -1
+
+                when {
+                    matchedOverrideIdx >= 0 -> matchedOverrideIdx
+                    wasPlaceholder && state.currentTrackIndex == 0 && target.initialTrackIndex > 0 ->
+                        target.initialTrackIndex.coerceIn(0, loadedTracks.lastIndex)
+                    else -> state.currentTrackIndex.coerceIn(0, loadedTracks.lastIndex)
                 }
             } else {
                 state.currentTrackIndex
             }
-            val nextDuration = if (isSelected) {
+            val shouldClearOverride = isSelected && state.liveSpotifyTrackOverride != null &&
+                findMatchingAlbumTrackIndex(
+                    loadedTracks,
+                    state.liveSpotifyTrackOverride.id,
+                    null,
+                    state.liveSpotifyTrackOverride.uri,
+                    state.liveSpotifyTrackOverride.title
+                ) >= 0
+
+            val nextDuration = if (isSelected && (state.liveSpotifyTrackOverride == null || shouldClearOverride)) {
                 loadedTracks.getOrNull(nextTrackIdx)?.durationMs ?: state.durationMs
             } else {
                 state.durationMs
@@ -1356,12 +1638,127 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
                 recentAlbums = state.recentAlbums.map { if (it.id == target.id) updated else it },
                 selectedAlbum = if (isSelected) updated else state.selectedAlbum,
                 currentTrackIndex = nextTrackIdx,
+                liveSpotifyTrackOverride = if (shouldClearOverride) null else state.liveSpotifyTrackOverride,
                 durationMs = nextDuration,
                 grooveProgress = nextGroove
             )
         }
         if (_uiState.value.selectedAlbum.id == target.id) {
             refreshUpNextQueue()
+            refreshLyricsForActiveTrack()
+        }
+    }
+
+    private fun findMatchingAlbumTrackIndex(
+        tracks: List<VinylTrack>,
+        trackId: String?,
+        linkedFromId: String?,
+        trackUri: String?,
+        trackTitle: String?
+    ): Int {
+        if (tracks.isEmpty()) return -1
+        if (!trackId.isNullOrBlank()) {
+            val byId = tracks.indexOfFirst { it.id == trackId }
+            if (byId >= 0) return byId
+        }
+        if (!linkedFromId.isNullOrBlank()) {
+            val byLinked = tracks.indexOfFirst { it.id == linkedFromId }
+            if (byLinked >= 0) return byLinked
+        }
+        if (!trackUri.isNullOrBlank()) {
+            val byUri = tracks.indexOfFirst { it.uri.isNotBlank() && it.uri == trackUri }
+            if (byUri >= 0) return byUri
+        }
+        if (!trackTitle.isNullOrBlank()) {
+            val byTitle = tracks.indexOfFirst {
+                !it.id.endsWith("-loading") && it.title.equals(trackTitle, ignoreCase = true)
+            }
+            if (byTitle >= 0) return byTitle
+        }
+        return -1
+    }
+
+    private fun scheduleSpotifySyncBurst(firstDelayMs: Long = 280L, secondDelayMs: Long = 950L) {
+        spotifySyncBurstJob?.cancel()
+        spotifySyncBurstJob = viewModelScope.launch {
+            delay(firstDelayMs)
+            syncSpotifyPlaybackOnce()
+            refreshUpNextQueue()
+            delay((secondDelayMs - firstDelayMs).coerceAtLeast(250L))
+            syncSpotifyPlaybackOnce()
+        }
+    }
+
+    private suspend fun syncSpotifyPlaybackOnce() {
+        val state = _uiState.value
+        if (state.playbackSource != PlaybackSource.SPOTIFY_CONNECT) return
+        if (state.isScratching || state.isDraggingTonearm) return
+        spotifyApi.getPlaybackState().onSuccess { snap ->
+            if (snap != null) {
+                applySpotifyPlaybackSnapshot(snap)
+            }
+        }
+    }
+
+    private fun applySpotifyPlaybackSnapshot(snap: SpotifyPlaybackSnapshot) {
+        var trackChanged = false
+        _uiState.update { current ->
+            val prevTrack = current.currentTrack
+            val matchedIdx = findMatchingAlbumTrackIndex(
+                tracks = current.selectedAlbum.tracks,
+                trackId = snap.trackId,
+                linkedFromId = snap.linkedFromTrackId,
+                trackUri = snap.trackUri,
+                trackTitle = snap.trackTitle
+            )
+
+            val nextTrackIdx: Int
+            val nextOverride: VinylTrack?
+            if (matchedIdx >= 0) {
+                nextTrackIdx = matchedIdx
+                nextOverride = null
+            } else if (!snap.trackTitle.isNullOrBlank()) {
+                nextTrackIdx = current.currentTrackIndex
+                nextOverride = VinylTrack(
+                    id = snap.trackId ?: "sp-live",
+                    uri = snap.trackUri.orEmpty(),
+                    title = snap.trackTitle,
+                    artist = snap.artistName.orEmpty(),
+                    trackNumber = current.currentTrackIndex + 1,
+                    durationMs = snap.durationMs.coerceAtLeast(10_000L)
+                )
+            } else {
+                nextTrackIdx = current.currentTrackIndex
+                nextOverride = current.liveSpotifyTrackOverride
+            }
+
+            val resolvedTrack = nextOverride ?: current.selectedAlbum.tracks.getOrNull(nextTrackIdx)
+            trackChanged = prevTrack?.title != resolvedTrack?.title || prevTrack?.id != resolvedTrack?.id
+
+            val updatedConnection = (current.spotifyState as? SpotifyConnectionState.Connected)
+                ?.copy(activeDeviceName = snap.deviceName ?: current.spotifyState.activeDeviceName)
+                ?: current.spotifyState
+            val clearEndLpSleep = current.sleepTimerOption == SleepTimerOption.END_OF_ALBUM &&
+                !snap.isPlaying &&
+                current.isMotorOn &&
+                !current.isShuffled &&
+                current.currentTrackIndex >= current.selectedAlbum.tracks.lastIndex
+            current.copy(
+                isMotorOn = snap.isPlaying,
+                isTonearmOnRecord = snap.isPlaying,
+                currentTrackIndex = nextTrackIdx,
+                liveSpotifyTrackOverride = nextOverride,
+                positionMs = snap.progressMs,
+                durationMs = snap.durationMs.coerceAtLeast(1L),
+                isShuffled = snap.shuffleState ?: current.isShuffled,
+                spotifyState = updatedConnection,
+                sleepTimerOption = if (clearEndLpSleep) SleepTimerOption.OFF else current.sleepTimerOption,
+                sleepTimerRemainingMs = if (clearEndLpSleep) 0L else current.sleepTimerRemainingMs
+            )
+        }
+        if (trackChanged) {
+            refreshUpNextQueue()
+            refreshLyricsForActiveTrack()
         }
     }
 
@@ -1369,40 +1766,8 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         spotifyPollJob?.cancel()
         spotifyPollJob = viewModelScope.launch {
             while (isActive && _uiState.value.playbackSource == PlaybackSource.SPOTIFY_CONNECT) {
-                delay(4500L)
-                val state = _uiState.value
-                if (state.isScratching || state.isDraggingTonearm) continue
-                spotifyApi.getPlaybackState().onSuccess { snap ->
-                    if (snap != null) {
-                        var trackChanged = false
-                        _uiState.update { current ->
-                            val matchingTrackIdx = current.selectedAlbum.tracks
-                                .indexOfFirst { it.id == snap.trackId }
-                                .takeIf { it >= 0 } ?: current.currentTrackIndex
-                            trackChanged = matchingTrackIdx != current.currentTrackIndex
-                            val updatedConnection = (current.spotifyState as? SpotifyConnectionState.Connected)
-                                ?.copy(activeDeviceName = snap.deviceName ?: current.spotifyState.activeDeviceName)
-                                ?: current.spotifyState
-                            val clearEndLpSleep = current.sleepTimerOption == SleepTimerOption.END_OF_ALBUM &&
-                                !snap.isPlaying &&
-                                current.isMotorOn &&
-                                current.currentTrackIndex >= current.selectedAlbum.tracks.lastIndex
-                            current.copy(
-                                isMotorOn = snap.isPlaying,
-                                isTonearmOnRecord = snap.isPlaying,
-                                currentTrackIndex = matchingTrackIdx,
-                                positionMs = snap.progressMs,
-                                durationMs = snap.durationMs.coerceAtLeast(1L),
-                                spotifyState = updatedConnection,
-                                sleepTimerOption = if (clearEndLpSleep) SleepTimerOption.OFF else current.sleepTimerOption,
-                                sleepTimerRemainingMs = if (clearEndLpSleep) 0L else current.sleepTimerRemainingMs
-                            )
-                        }
-                        if (trackChanged) {
-                            refreshUpNextQueue()
-                        }
-                    }
-                }
+                delay(3200L)
+                syncSpotifyPlaybackOnce()
             }
         }
     }
@@ -1420,24 +1785,27 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         val album = state.selectedAlbum
         val targetIndex = (trackIndexOverride ?: state.currentTrackIndex).coerceAtLeast(0)
         viewModelScope.launch {
+            val deviceId = resolveDeviceId()
             val result = if (album.id == "sp-liked-songs") {
                 val uris = album.tracks.map { it.uri }.filter { it.isNotBlank() }
                 spotifyApi.playTrackUris(
                     trackUris = uris,
                     startIndex = targetIndex,
                     positionMs = state.positionMs,
-                    deviceId = resolveDeviceId()
+                    deviceId = deviceId
                 )
             } else {
                 spotifyApi.playContext(
                     contextUri = album.uri,
                     trackIndex = targetIndex,
                     positionMs = state.positionMs,
-                    deviceId = resolveDeviceId()
+                    deviceId = deviceId
                 )
             }
             result
-                .onSuccess { refreshUpNextQueue() }
+                .onSuccess {
+                    scheduleSpotifySyncBurst(firstDelayMs = 420L, secondDelayMs = 1200L)
+                }
                 .onFailure { err ->
                     showToast(err.message ?: "Could not start Spotify playback")
                 }
@@ -1477,6 +1845,8 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         super.onCleared()
         spotifyPollJob?.cancel()
+        spotifySyncBurstJob?.cancel()
+        lyricsFetchJob?.cancel()
         sleepTimerJob?.cancel()
         audioEngine.stop()
     }

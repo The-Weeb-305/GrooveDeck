@@ -76,6 +76,8 @@ fun SpotifySettingsDialog(
     onToggleHaptics: (Boolean) -> Unit,
     onToggleNeedleDropSfx: (Boolean) -> Unit,
     onToggleAutoPlayOnLoad: (Boolean) -> Unit,
+    onToggleAutoLockVinyl: (Boolean) -> Unit,
+    onToggleNightDeskDimmer: (Boolean) -> Unit,
     onSelectDevice: (String) -> Unit,
     onRefreshDevices: () -> Unit,
     onWakeThisDevice: () -> Unit,
@@ -264,6 +266,20 @@ fun SpotifySettingsDialog(
                         checked = settings.hapticsEnabled,
                         accentColor = accentColor,
                         onCheckedChange = onToggleHaptics
+                    )
+                    SettingsToggleRow(
+                        title = "Auto-Lock Vinyl on Play",
+                        subtitle = "Automatically lock platter & dust cover when loading a record",
+                        checked = settings.autoLockVinylOnPlay,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleAutoLockVinyl
+                    )
+                    SettingsToggleRow(
+                        title = "Night-Desk Idle Dimmer",
+                        subtitle = "Gently dim screen brightness after 5s idle for late-night listening",
+                        checked = settings.nightDeskDimmer,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleNightDeskDimmer
                     )
                     SettingsToggleRow(
                         title = "Keep Screen Awake",

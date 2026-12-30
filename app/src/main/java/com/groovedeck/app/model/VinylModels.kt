@@ -93,8 +93,17 @@ data class DeckSettings(
     val hapticsEnabled: Boolean = true,
     val needleDropSfxEnabled: Boolean = true,
     val autoPlayOnLoad: Boolean = true,
-    val spinSpeedFeel: SpinSpeedFeel = SpinSpeedFeel.REALISTIC
+    val spinSpeedFeel: SpinSpeedFeel = SpinSpeedFeel.REALISTIC,
+    val autoLockVinylOnPlay: Boolean = false,
+    val nightDeskDimmer: Boolean = false
 )
+
+sealed interface LyricsUiState {
+    data object Idle : LyricsUiState
+    data object Loading : LyricsUiState
+    data class Loaded(val lyrics: com.groovedeck.app.lyrics.SongLyrics) : LyricsUiState
+    data class Unavailable(val isInstrumental: Boolean = false) : LyricsUiState
+}
 
 data class VinylTrack(
     val id: String,
@@ -173,8 +182,13 @@ data class TurntableUiState(
     val upNextQueue: List<VinylTrack> = emptyList(),
     val selectedAlbum: VinylAlbum = DemoCatalog.items.first(),
     val currentTrackIndex: Int = 0,
+    val liveSpotifyTrackOverride: VinylTrack? = null,
+    val hasActiveDeckSession: Boolean = false,
     val isMotorOn: Boolean = false,
     val isTonearmOnRecord: Boolean = false,
+    val isVinylLocked: Boolean = false,
+    val showLyricsOnSleeve: Boolean = false,
+    val lyricsState: LyricsUiState = LyricsUiState.Idle,
     val grooveProgress: Float = 0f,
     val platterAngleDeg: Float = 0f,
     val angularVelocityDegPerSec: Float = 0f,
@@ -206,6 +220,7 @@ data class TurntableUiState(
 ) {
     val themeMode: ThemeMode get() = settings.themeMode
     val vinylStyle: VinylStyle get() = settings.vinylStyle
+    val hasAvailableLyrics: Boolean get() = lyricsState is LyricsUiState.Loaded
 
     val availableFilters: List<ShelfFilter>
         get() = buildList {
@@ -272,12 +287,14 @@ data class TurntableUiState(
         }
 
     val currentTrack: VinylTrack?
-        get() = selectedAlbum.tracks.getOrNull(currentTrackIndex)
+        get() = liveSpotifyTrackOverride ?: selectedAlbum.tracks.getOrNull(currentTrackIndex)
 
     val nextTrackPreview: VinylTrack?
         get() = upNextQueue.firstOrNull()
-            ?: selectedAlbum.tracks.getOrNull(currentTrackIndex + 1)
-            ?: if (repeatMode == RepeatMode.ALBUM) selectedAlbum.tracks.firstOrNull() else null
+            ?: if (!isShuffled) {
+                selectedAlbum.tracks.getOrNull(currentTrackIndex + 1)
+                    ?: if (repeatMode == RepeatMode.ALBUM) selectedAlbum.tracks.firstOrNull() else null
+            } else null
 
     val isActivelyPlaying: Boolean
         get() = isMotorOn && isTonearmOnRecord

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -37,12 +38,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Favorite
@@ -50,6 +53,9 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -59,6 +65,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -86,6 +93,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -111,7 +119,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.groovedeck.app.audio.TurntablePhysics
+import com.groovedeck.app.lyrics.LrcParser
+import com.groovedeck.app.lyrics.SongLyrics
 import com.groovedeck.app.model.DeskClockMode
+import com.groovedeck.app.model.LyricsUiState
 import com.groovedeck.app.model.PlaybackSource
 import com.groovedeck.app.model.PlinthSurface
 import com.groovedeck.app.model.RepeatMode
@@ -139,15 +150,18 @@ import kotlin.math.sin
 /**
  * Screen 2 — Scratchify Minimalist Turntable & Immersive Desk Display:
  * - Full Album Theme: dynamic extracted cover colors tint glow, sliders, active pills, VU bars & tonearm ring
- * - Configurable Keep-Awake, Immersive Full-Screen, Desk Clock (Off / 12h / 24h), and Plinth Surface
- * - "Now Spinning" mini vinyl sleeve stand + "Up Next" whisper in the right-side space
- * - Bottom-right swipe-up (^) drawer with Tracklist, Live Queue ("Up Next"), Sleep Timer, Device Picker & Deck controls
+ * - Vinyl Lock + Clear Acrylic Dust-Cover sheen (locks platter & tonearm against accidental bumps)
+ * - Right-side "Now Spinning" Mini Sleeve Stand that flips 180° into live Time-Synced Lyrics (tap line to seek)
+ * - Night-Desk Idle Dimmer, Desk Clock, Plinth Finishes, Sleep Timer & Live Queue drawer
  */
 @Composable
 fun MinimalTurntableScreen(
     state: TurntableUiState,
     onBackToShelf: () -> Unit,
     onOpenSettings: () -> Unit,
+    onToggleVinylLock: () -> Unit,
+    onToggleSleeveLyrics: () -> Unit,
+    onSeekToLyricLine: (Long) -> Unit,
     onPlatterTouchStart: () -> Unit,
     onPlatterRotateDrag: (deltaDeg: Float, dtSec: Float) -> Unit,
     onPlatterTouchEnd: () -> Unit,
@@ -184,6 +198,7 @@ fun MinimalTurntableScreen(
     val keepAwake = state.settings.keepScreenAwake
     val immersive = state.settings.immersiveFullScreen
     val deskClockMode = state.settings.deskClockMode
+    val nightDimmerEnabled = state.settings.nightDeskDimmer
 
     // 1. Configurable Keep Screen Awake + Immersive Full-Screen Mode while on the Turntable
     DisposableEffect(view, context, keepAwake, immersive) {
@@ -225,6 +240,28 @@ fun MinimalTurntableScreen(
         }
     }
 
+    // Night-Desk Idle Dimmer: gently lowers hardware window brightness when idle
+    DisposableEffect(context, nightDimmerEnabled, isDeskIdle) {
+        val window = (context as? Activity)?.window
+        if (window != null) {
+            val lp = window.attributes
+            lp.screenBrightness = if (nightDimmerEnabled && isDeskIdle) {
+                0.08f
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            window.attributes = lp
+        }
+        onDispose {
+            val win = (context as? Activity)?.window
+            if (win != null) {
+                val lp = win.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = lp
+            }
+        }
+    }
+
     LaunchedEffect(deskClockMode) {
         while (true) {
             deskClockText = formatDeskClock(deskClockMode)
@@ -239,11 +276,27 @@ fun MinimalTurntableScreen(
     }
 
     val cornerChromeAlpha by animateFloatAsState(
-        targetValue = if (isDeskIdle) 0.14f else 1f,
+        targetValue = if (isDeskIdle) 0.16f else 1f,
         animationSpec = tween(durationMillis = 650),
         label = "deskChromeAlpha"
     )
+    val lockButtonAlpha by animateFloatAsState(
+        targetValue = if (isDeskIdle) (if (state.isVinylLocked) 0.48f else 0.16f) else 1f,
+        animationSpec = tween(durationMillis = 650),
+        label = "lockButtonAlpha"
+    )
+    val dustCoverAlpha by animateFloatAsState(
+        targetValue = if (state.isVinylLocked) 1f else 0f,
+        animationSpec = tween(durationMillis = 360),
+        label = "acrylicDustCoverAlpha"
+    )
+    val nightDimVeilAlpha by animateFloatAsState(
+        targetValue = if (nightDimmerEnabled && isDeskIdle) 0.42f else 0f,
+        animationSpec = tween(durationMillis = 900),
+        label = "nightDeskVeilAlpha"
+    )
 
+    val latestIsVinylLocked by rememberUpdatedState(state.isVinylLocked)
     val latestPlatterStart by rememberUpdatedState(onPlatterTouchStart)
     val latestPlatterDrag by rememberUpdatedState(onPlatterRotateDrag)
     val latestPlatterEnd by rememberUpdatedState(onPlatterTouchEnd)
@@ -270,6 +323,7 @@ fun MinimalTurntableScreen(
         animationSpec = tween(500),
         label = "playerAmbientSecondary"
     )
+    val onAccentText = if (ambientAccent.luminance() > 0.52f) Color(0xFF0B0A0C) else Color.White
 
     val boundaries = remember(album.id, album.tracks.size) {
         TurntablePhysics.trackGrooveBoundaries(album)
@@ -294,11 +348,14 @@ fun MinimalTurntableScreen(
         album.itemType != VinylItemType.PLAYLIST &&
         album.id != "sp-liked-songs"
 
+    val activeTrack = state.currentTrack
+    val subtitleArtist = activeTrack?.artist?.takeIf { it.isNotBlank() } ?: album.artist
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
-            // Any touch anywhere wakes Desk Mode chrome cleanly without consuming child gestures
+            // Any touch anywhere wakes Desk Mode & Night Dimmer cleanly without consuming child gestures
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -364,7 +421,7 @@ fun MinimalTurntableScreen(
             )
         }
 
-        // 2. Interactive Vinyl & Blocky Tonearm Stage
+        // 2. Interactive Vinyl & Blocky Tonearm Stage (protected when Vinyl Lock / Dust Cover is closed)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -376,6 +433,10 @@ fun MinimalTurntableScreen(
 
                     detectDragGestures(
                         onDragStart = { start ->
+                            if (latestIsVinylLocked) {
+                                mode = PlayerTouchMode.NONE
+                                return@detectDragGestures
+                            }
                             val distFromVinyl = hypot(start.x - vinylCenter.x, start.y - vinylCenter.y)
                             val distFromPivot = hypot(start.x - pivotCenter.x, start.y - pivotCenter.y)
                             val isTonearmZone =
@@ -399,6 +460,10 @@ fun MinimalTurntableScreen(
                             }
                         },
                         onDrag = { change, _ ->
+                            if (latestIsVinylLocked) {
+                                mode = PlayerTouchMode.NONE
+                                return@detectDragGestures
+                            }
                             when (mode) {
                                 PlayerTouchMode.VINYL -> {
                                     change.consume()
@@ -442,6 +507,7 @@ fun MinimalTurntableScreen(
                 }
                 .pointerInput(vinylCenter, vinylRadiusPx, pivotCenter) {
                     detectTapGestures { tap ->
+                        if (latestIsVinylLocked) return@detectTapGestures
                         val distFromPivot = hypot(tap.x - pivotCenter.x, tap.y - pivotCenter.y)
                         val isTonearmTap = tap.x > vinylCenter.x + vinylRadiusPx * 0.62f &&
                             tap.y > vinylCenter.y - vinylRadiusPx * 0.50f &&
@@ -582,9 +648,23 @@ fun MinimalTurntableScreen(
                     palette = palette
                 )
             }
+
+            // Clear Acrylic Turntable Dust-Cover Reflection when Vinyl Lock is ON
+            if (dustCoverAlpha > 0.01f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawAcrylicDustCoverOverlay(
+                        alphaFraction = dustCoverAlpha,
+                        vinylCenter = vinylCenter,
+                        vinylRadiusPx = vinylRadiusPx,
+                        pivotCenter = pivotCenter,
+                        accentColor = ambientAccent,
+                        palette = palette
+                    )
+                }
+            }
         }
 
-        // 3. Right-Side Column: Now Playing Controls + "Now Spinning" Mini Vinyl Sleeve Stand
+        // 3. Right-Side Column: Now Playing Controls + Flippable "Now Spinning" Sleeve Stand / Synced Lyrics
         val rightPanelWidth = if (isLandscapeWide) {
             (maxWidth * 0.34f).coerceIn(265.dp, 420.dp)
         } else {
@@ -599,7 +679,7 @@ fun MinimalTurntableScreen(
 
         if (isLandscapeWide) {
             val sleeveSizeDp: Dp = ((maxHeight - 365.dp) * 0.68f).coerceIn(112.dp, 168.dp)
-            val showMiniSleeveStand = maxHeight >= 470.dp && !isDrawerOpen
+            val showRightCompanion = maxHeight >= 470.dp && !isDrawerOpen
 
             Column(
                 modifier = Modifier
@@ -613,8 +693,8 @@ fun MinimalTurntableScreen(
                 horizontalAlignment = Alignment.End
             ) {
                 NowPlayingMinimalBlock(
-                    trackTitle = state.currentTrack?.title ?: album.title,
-                    albumSubtitle = "${album.title}  ·  ${album.artist}",
+                    trackTitle = activeTrack?.title ?: album.title,
+                    albumSubtitle = "${album.title}  ·  $subtitleArtist",
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
                     isPlaying = state.isActivelyPlaying,
@@ -629,21 +709,29 @@ fun MinimalTurntableScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (showMiniSleeveStand) {
-                    NowSpinningSleeveStand(
+                if (showRightCompanion) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    NowSpinningSleeveOrLyricsPanel(
                         album = album,
                         nextTrack = state.nextTrackPreview,
+                        positionMs = state.positionMs,
+                        showLyrics = state.showLyricsOnSleeve,
+                        lyricsState = state.lyricsState,
                         accentColor = ambientAccent,
                         sleeveSize = sleeveSizeDp,
                         sleepTimerLabel = formatSleepBadge(state.sleepTimerOption, state.sleepTimerRemainingMs),
-                        onClick = { isDrawerOpen = true }
+                        onToggleFlip = onToggleSleeveLyrics,
+                        onSeekToLyric = onSeekToLyricLine,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
                     )
                 }
             }
         } else {
             NowPlayingMinimalBlock(
-                trackTitle = state.currentTrack?.title ?: album.title,
-                albumSubtitle = "${album.title}  ·  ${album.artist}",
+                trackTitle = activeTrack?.title ?: album.title,
+                albumSubtitle = "${album.title}  ·  $subtitleArtist",
                 positionMs = state.positionMs,
                 durationMs = state.durationMs,
                 isPlaying = state.isActivelyPlaying,
@@ -664,26 +752,71 @@ fun MinimalTurntableScreen(
             )
         }
 
-        // 4. Minimal Corner Icons (Auto-fade smoothly in Immersive Desk Mode)
-        Box(
+        // 4. Top-Left Corner Controls: Back to Shelf + Vinyl Lock (Dust Cover) Toggle
+        Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(20.dp)
-                .alpha(cornerChromeAlpha)
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(palette.surfacePill)
-                .border(1.dp, palette.borderSubtle, CircleShape)
-                .clickable(onClick = onBackToShelf)
                 .zIndex(100f),
-            contentAlignment = Alignment.Center
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back to Record Shelf",
-                tint = palette.textPrimary,
-                modifier = Modifier.size(20.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .alpha(cornerChromeAlpha)
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfacePill)
+                    .border(1.dp, palette.borderSubtle, CircleShape)
+                    .clickable(onClick = onBackToShelf),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back to Record Shelf",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            // Vinyl & Tonearm Lock Icon Button
+            Box(
+                modifier = Modifier
+                    .alpha(lockButtonAlpha)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (state.isVinylLocked) ambientAccent else palette.surfacePill)
+                    .border(
+                        width = 1.dp,
+                        color = if (state.isVinylLocked) ambientAccent else palette.borderSubtle,
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                    .clickable(onClick = onToggleVinylLock)
+                    .padding(horizontal = if (state.isVinylLocked) 13.dp else 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (state.isVinylLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = if (state.isVinylLocked) "Unlock Vinyl & Tonearm" else "Lock Vinyl & Tonearm",
+                        tint = if (state.isVinylLocked) onAccentText else palette.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (state.isVinylLocked) {
+                        Text(
+                            text = "LOCKED",
+                            color = onAccentText,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+                }
+            }
         }
 
         // Subtle Desk Clock Whisper in Top-Right when idle on the turntable
@@ -757,7 +890,7 @@ fun MinimalTurntableScreen(
                 val badge = if (state.isScratching) {
                     "SCRATCH  ${"%+.2f".format(state.scratchRate)}x"
                 } else {
-                    "DROP ON  ${state.currentTrack?.title ?: "TRACK ${state.currentTrackIndex + 1}"}"
+                    "DROP ON  ${activeTrack?.title ?: "TRACK ${state.currentTrackIndex + 1}"}"
                 }
                 Text(
                     text = badge,
@@ -812,7 +945,7 @@ fun MinimalTurntableScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = state.currentTrack?.title ?: album.title,
+                        text = activeTrack?.title ?: album.title,
                         color = palette.textPrimary,
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.sp,
@@ -867,18 +1000,84 @@ fun MinimalTurntableScreen(
                 onRefreshQueue = onRefreshQueue
             )
         }
+
+        // 7. Night-Desk Idle Dimmer Veil (non-blocking—any touch wakes full brightness immediately)
+        if (nightDimVeilAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = nightDimVeilAlpha))
+                    .zIndex(210f)
+            )
+        }
     }
 }
 
 /**
- * "Now Spinning" Mini Vinyl Sleeve Stand in the right-side open space:
- * Shows the square album cover leaning slightly on a minimalist stand ledge,
- * plus a subtle "Up Next" whisper beneath it.
+ * Right-side companion space that flips 180° in 3D between:
+ * - Front: "Now Spinning" Mini Vinyl Sleeve Stand + "Up Next" whisper (with a glowing LYRICS badge when available)
+ * - Back: Live Time-Synced Lyrics Sheet (auto-scrolls active line; tap any timestamped line to drop the needle there)
  */
+@Composable
+private fun NowSpinningSleeveOrLyricsPanel(
+    album: VinylAlbum,
+    nextTrack: VinylTrack?,
+    positionMs: Long,
+    showLyrics: Boolean,
+    lyricsState: LyricsUiState,
+    accentColor: Color,
+    sleeveSize: Dp,
+    sleepTimerLabel: String?,
+    onToggleFlip: () -> Unit,
+    onSeekToLyric: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val cameraDistPx = with(density) { 16f * density.density }
+    val flipDeg by animateFloatAsState(
+        targetValue = if (showLyrics) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+        label = "sleeveToLyricsFlip"
+    )
+    val showingLyricsFace = flipDeg > 90f
+
+    Box(
+        modifier = modifier.graphicsLayer {
+            rotationY = flipDeg
+            cameraDistance = cameraDistPx
+        },
+        contentAlignment = if (showingLyricsFace) Alignment.Center else Alignment.BottomEnd
+    ) {
+        if (!showingLyricsFace) {
+            NowSpinningSleeveStand(
+                album = album,
+                nextTrack = nextTrack,
+                lyricsState = lyricsState,
+                accentColor = accentColor,
+                sleeveSize = sleeveSize,
+                sleepTimerLabel = sleepTimerLabel,
+                onClick = onToggleFlip
+            )
+        } else {
+            SyncedLyricsSleeveCard(
+                lyricsState = lyricsState,
+                positionMs = positionMs,
+                accentColor = accentColor,
+                onFlipBackToSleeve = onToggleFlip,
+                onSeekToLyric = onSeekToLyric,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleX = -1f }
+            )
+        }
+    }
+}
+
 @Composable
 private fun NowSpinningSleeveStand(
     album: VinylAlbum,
     nextTrack: VinylTrack?,
+    lyricsState: LyricsUiState,
     accentColor: Color,
     sleeveSize: Dp,
     sleepTimerLabel: String?,
@@ -886,19 +1085,46 @@ private fun NowSpinningSleeveStand(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGroovePalette.current
+    val hasLyrics = lyricsState is LyricsUiState.Loaded
+
     Column(
         modifier = modifier
-            .width((sleeveSize + 72.dp).coerceAtLeast(196.dp))
+            .width((sleeveSize + 82.dp).coerceAtLeast(210.dp))
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // Header whisper
+        // Header whisper + LYRICS badge
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (sleepTimerLabel != null) {
+            if (hasLyrics) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(accentColor.copy(alpha = 0.18f))
+                        .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = "LYRICS",
+                        color = accentColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 8.sp,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+            } else if (sleepTimerLabel != null) {
                 Text(
                     text = sleepTimerLabel,
                     color = accentColor,
@@ -907,12 +1133,8 @@ private fun NowSpinningSleeveStand(
                     fontSize = 9.sp,
                     letterSpacing = 0.8.sp
                 )
-                Text(
-                    text = "·",
-                    color = palette.textMuted,
-                    fontSize = 9.sp
-                )
             }
+
             Box(
                 modifier = Modifier
                     .size(5.dp)
@@ -975,7 +1197,7 @@ private fun NowSpinningSleeveStand(
                 )
             }
 
-            // Minimal machined display stand ledge + front lip
+            // Minimal machined display stand ledge
             Box(
                 modifier = Modifier
                     .width(sleeveSize + 18.dp)
@@ -996,6 +1218,8 @@ private fun NowSpinningSleeveStand(
         // Subtle "Up Next" whisper
         val upNextText = if (nextTrack != null) {
             "Up Next  ·  ${nextTrack.title}"
+        } else if (hasLyrics) {
+            "Tap sleeve for synced lyrics"
         } else {
             "End of Side  ·  ${album.year}"
         }
@@ -1010,6 +1234,306 @@ private fun NowSpinningSleeveStand(
             modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+@Composable
+private fun SyncedLyricsSleeveCard(
+    lyricsState: LyricsUiState,
+    positionMs: Long,
+    accentColor: Color,
+    onFlipBackToSleeve: () -> Unit,
+    onSeekToLyric: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGroovePalette.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.surfaceGlass)
+            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Lyrics insert header + flip-back button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(13.dp)
+                )
+                val headerLabel = when (lyricsState) {
+                    is LyricsUiState.Loaded -> if (lyricsState.lyrics.isSynced) "SYNCED LYRICS · TAP TO CUE" else "LINER LYRICS"
+                    is LyricsUiState.Loading -> "FINDING LYRICS..."
+                    else -> "SLEEVE INSERT"
+                }
+                Text(
+                    text = headerLabel,
+                    color = accentColor,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.9.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.surfacePill)
+                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(999.dp))
+                    .clickable(onClick = onFlipBackToSleeve)
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Album,
+                    contentDescription = "Flip back to sleeve",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "SLEEVE",
+                    color = palette.textSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp
+                )
+            }
+        }
+
+        when (lyricsState) {
+            is LyricsUiState.Loading, is LyricsUiState.Idle -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clickable(onClick = onFlipBackToSleeve),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accentColor
+                        )
+                        Text(
+                            text = "Reading lyric sheet...",
+                            color = palette.textMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            is LyricsUiState.Unavailable -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clickable(onClick = onFlipBackToSleeve),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (lyricsState.isInstrumental) "Instrumental Pressing" else "No synced lyrics found",
+                            color = palette.textSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = "Tap to flip back to album stand",
+                            color = palette.textMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+            }
+
+            is LyricsUiState.Loaded -> {
+                SyncedLyricsScrollList(
+                    lyrics = lyricsState.lyrics,
+                    positionMs = positionMs,
+                    accentColor = accentColor,
+                    onSeekToLyric = onSeekToLyric,
+                    onTapUnsynced = onFlipBackToSleeve,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncedLyricsScrollList(
+    lyrics: SongLyrics,
+    positionMs: Long,
+    accentColor: Color,
+    onSeekToLyric: (Long) -> Unit,
+    onTapUnsynced: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGroovePalette.current
+    val listState = rememberLazyListState()
+    val activeIdx = remember(lyrics.trackKey, lyrics.lines, positionMs, lyrics.isSynced) {
+        if (lyrics.isSynced) LrcParser.activeLineIndex(lyrics.lines, positionMs) else -1
+    }
+
+    LaunchedEffect(lyrics.trackKey) {
+        listState.scrollToItem(0)
+    }
+
+    LaunchedEffect(activeIdx, lyrics.trackKey) {
+        if (lyrics.isSynced && activeIdx >= 0) {
+            val targetIdx = (activeIdx - 1).coerceAtLeast(0)
+            runCatching { listState.animateScrollToItem(targetIdx) }
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier,
+        contentPadding = PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        itemsIndexed(lyrics.lines) { index, line ->
+            val isActive = lyrics.isSynced && index == activeIdx
+            val isPast = lyrics.isSynced && activeIdx >= 0 && index < activeIdx
+            val lineColor = when {
+                isActive -> accentColor
+                !lyrics.isSynced -> palette.textPrimary
+                isPast -> palette.textMuted.copy(alpha = 0.65f)
+                else -> palette.textSecondary
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isActive) accentColor.copy(alpha = 0.13f) else Color.Transparent)
+                    .clickable {
+                        if (lyrics.isSynced && line.timeMs >= 0L) {
+                            onSeekToLyric(line.timeMs)
+                        } else {
+                            onTapUnsynced()
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = line.text,
+                    color = lineColor,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = if (isActive) 15.sp else 13.sp,
+                    lineHeight = if (isActive) 20.sp else 18.sp
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Draws a subtle, realistic clear-acrylic turntable dust-cover reflection & chamfered glass rim
+ * over the platter and tonearm assembly when Vinyl Lock is engaged.
+ */
+private fun DrawScope.drawAcrylicDustCoverOverlay(
+    alphaFraction: Float,
+    vinylCenter: Offset,
+    vinylRadiusPx: Float,
+    pivotCenter: Offset,
+    accentColor: Color,
+    palette: GroovePalette
+) {
+    val margin = 14.dp.toPx()
+    val left = (vinylCenter.x - vinylRadiusPx * 1.15f).coerceAtLeast(margin)
+    val right = (pivotCenter.x + 50.dp.toPx()).coerceAtMost(size.width - margin)
+    val top = (vinylCenter.y - vinylRadiusPx * 1.12f).coerceAtLeast(margin)
+    val bottom = (vinylCenter.y + vinylRadiusPx * 1.12f).coerceAtMost(size.height - margin)
+    if (right <= left + 80f || bottom <= top + 80f) return
+
+    val lidTopLeft = Offset(left, top)
+    val lidSize = Size(right - left, bottom - top)
+    val corner = CornerRadius(26.dp.toPx(), 26.dp.toPx())
+
+    val clipRounded = Path().apply {
+        addRoundRect(
+            androidx.compose.ui.geometry.RoundRect(
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+                cornerRadius = corner
+            )
+        )
+    }
+
+    clipPath(clipRounded) {
+        // Ultra-clear acrylic tint + diagonal specular studio reflections
+        drawRect(
+            brush = Brush.linearGradient(
+                0.00f to Color.White.copy(alpha = 0.055f * alphaFraction),
+                0.24f to Color.Transparent,
+                0.44f to Color.White.copy(alpha = 0.085f * alphaFraction),
+                0.52f to accentColor.copy(alpha = 0.045f * alphaFraction),
+                0.62f to Color.Transparent,
+                0.86f to Color.White.copy(alpha = 0.04f * alphaFraction),
+                1.00f to Color.Transparent,
+                start = lidTopLeft,
+                end = Offset(right, bottom)
+            ),
+            topLeft = lidTopLeft,
+            size = lidSize
+        )
+
+        // Subtle inner bevel highlight along top & left acrylic edges
+        drawLine(
+            color = Color.White.copy(alpha = (if (palette.isDark) 0.22f else 0.42f) * alphaFraction),
+            start = Offset(left + 20.dp.toPx(), top + 1.5.dp.toPx()),
+            end = Offset(right - 20.dp.toPx(), top + 1.5.dp.toPx()),
+            strokeWidth = 1.5.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+
+    // Machined rear dust-cover hinge accents
+    val hingeW = 28.dp.toPx()
+    val hingeH = 6.dp.toPx()
+    listOf(left + lidSize.width * 0.22f, left + lidSize.width * 0.78f).forEach { hx ->
+        drawRoundRect(
+            color = palette.tonearmMetalMid.copy(alpha = 0.60f * alphaFraction),
+            topLeft = Offset(hx - hingeW / 2f, top - 2.dp.toPx()),
+            size = Size(hingeW, hingeH),
+            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+        )
+    }
+
+    // Crisp clear-acrylic chamfered outer rim
+    drawRoundRect(
+        color = Color.White.copy(alpha = (if (palette.isDark) 0.18f else 0.36f) * alphaFraction),
+        topLeft = lidTopLeft,
+        size = lidSize,
+        cornerRadius = corner,
+        style = Stroke(width = 1.4.dp.toPx())
+    )
 }
 
 private fun formatDeskClock(mode: DeskClockMode): String {
@@ -1051,7 +1575,6 @@ private fun DrawScope.drawPlinthSurfaceBackdrop(
     val plinthSize = Size(right - left, bottom - top)
     val corner = CornerRadius(26.dp.toPx(), 26.dp.toPx())
 
-    // Plinth drop shadow
     drawRoundRect(
         color = Color.Black.copy(alpha = if (palette.isDark) 0.55f else 0.22f),
         topLeft = Offset(left + 6.dp.toPx(), top + 10.dp.toPx()),
@@ -1059,7 +1582,7 @@ private fun DrawScope.drawPlinthSurfaceBackdrop(
         cornerRadius = corner
     )
 
-    val clipRounded = androidx.compose.ui.graphics.Path().apply {
+    val clipRounded = Path().apply {
         addRoundRect(
             androidx.compose.ui.geometry.RoundRect(
                 left = left,
@@ -1089,7 +1612,6 @@ private fun DrawScope.drawPlinthSurfaceBackdrop(
                 cornerRadius = corner
             )
 
-            // Organic horizontal walnut wood-grain lines
             clipPath(clipRounded) {
                 val stripeCount = 46
                 for (i in 0..stripeCount) {
@@ -1108,7 +1630,6 @@ private fun DrawScope.drawPlinthSurfaceBackdrop(
                         strokeWidth = if (i % 4 == 0) 2.2.dp.toPx() else 1.1.dp.toPx()
                     )
                 }
-                // Warm satin album-tinted reflection across top edge
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
@@ -1159,7 +1680,6 @@ private fun DrawScope.drawPlinthSurfaceBackdrop(
                 cornerRadius = corner
             )
 
-            // Fine horizontal brushed-aluminum hairline striations
             clipPath(clipRounded) {
                 val lineCount = 72
                 for (i in 0..lineCount) {
@@ -1244,7 +1764,6 @@ private fun NowPlayingMinimalBlock(
             overflow = TextOverflow.Ellipsis
         )
 
-        // Scrubbable timeline: 0:00 —————————— 3:40
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1291,7 +1810,6 @@ private fun NowPlayingMinimalBlock(
             )
         }
 
-        // Minimal Previous / Play-Pause / Next (+ Save ♥) buttons right beneath the progress bar
         Row(
             modifier = Modifier.padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1444,7 +1962,6 @@ private fun DrawScope.drawVinylGroovesAndSheen(
         )
     }
 
-    // Dynamic glossy studio light reflections sweeping across the vinyl
     val sheenAngle = -38f + sin(Math.toRadians(angleDeg.toDouble())).toFloat() * 4.5f
     rotate(degrees = sheenAngle, pivot = center) {
         drawArc(
@@ -1466,7 +1983,6 @@ private fun DrawScope.drawVinylGroovesAndSheen(
         )
     }
 
-    // Pressed micro-grooves
     val grooveCount = 42
     for (i in 0..grooveCount) {
         val r = innerGroove + span * (i.toFloat() / grooveCount)
@@ -1483,7 +1999,6 @@ private fun DrawScope.drawVinylGroovesAndSheen(
         )
     }
 
-    // Lead-in track separator rings
     trackBoundaries.forEach { boundary ->
         val r = outerGroove - span * boundary
         drawCircle(
@@ -1510,7 +2025,6 @@ private fun DrawScope.drawVinylGroovesAndSheen(
         )
     }
 
-    // Outer specular vinyl rim
     drawCircle(
         color = Color.White.copy(alpha = 0.22f),
         radius = vinylRadius,
@@ -1570,7 +2084,6 @@ private fun DrawScope.drawBlockyArchitecturalTonearm(
     val headshellW = 26.dp.toPx()
     val headshellH = 44.dp.toPx()
 
-    // Tonearm rest post
     val restPos = Offset(pivot.x + 14.dp.toPx(), pivot.y - armLength * 0.46f)
     drawRoundRect(
         color = palette.tonearmBaseDark.copy(alpha = 0.85f),
@@ -1586,7 +2099,6 @@ private fun DrawScope.drawBlockyArchitecturalTonearm(
         style = Stroke(width = 1.dp.toPx())
     )
 
-    // Stepped rounded-square gimbal pedestal block
     drawRoundRect(
         color = Color.Black.copy(alpha = if (palette.isDark) 0.65f else 0.25f),
         topLeft = Offset(pivot.x - baseSize / 2f + 4.dp.toPx(), pivot.y - baseSize / 2f + 6.dp.toPx()),
@@ -1621,7 +2133,6 @@ private fun DrawScope.drawBlockyArchitecturalTonearm(
     }
 
     drawCircle(color = Color(0xFF0E0D11), radius = baseSize * 0.34f, center = pivot)
-    // Dynamic album accent gimbal ring
     drawCircle(
         color = accentColor.copy(alpha = 0.65f),
         radius = baseSize * 0.34f,
@@ -1629,7 +2140,6 @@ private fun DrawScope.drawBlockyArchitecturalTonearm(
         style = Stroke(width = 1.6.dp.toPx())
     )
 
-    // Rotating blocky boom arm, knurled counterweight & machined cartridge headshell
     rotate(degrees = angleDeg, pivot = pivot) {
         val straightLen = armLength * 0.84f
         val headPivot = Offset(pivot.x, pivot.y - straightLen)
@@ -1651,7 +2161,6 @@ private fun DrawScope.drawBlockyArchitecturalTonearm(
             size = Size(counterweightW, counterweightH),
             cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
         )
-        // Album-tinted counterweight calibration band
         drawRect(
             color = accentColor,
             topLeft = Offset(pivot.x - counterweightW / 2f, cwTop + 6.dp.toPx()),
@@ -1925,7 +2434,6 @@ private fun SwipeUpTracklistDrawer(
             trackColor = palette.borderSubtle
         )
 
-        // Spotify Connect Device Picker strip (shown when connected to Spotify)
         val connectedSpotify = state.spotifyState as? SpotifyConnectionState.Connected
         if (connectedSpotify != null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2089,11 +2597,23 @@ private fun SwipeUpTracklistDrawer(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (activeTab == DrawerListTab.ALBUM_TRACKS) {
+                if (state.liveSpotifyTrackOverride != null) {
+                    item(key = "live-override-playing") {
+                        DrawerTrackRow(
+                            track = state.liveSpotifyTrackOverride,
+                            isSelected = true,
+                            isPlaying = state.isActivelyPlaying,
+                            accentColor = accentColor,
+                            onClick = {}
+                        )
+                    }
+                }
                 itemsIndexed(state.selectedAlbum.tracks) { index, track ->
+                    val isThisSelected = state.liveSpotifyTrackOverride == null && index == state.currentTrackIndex
                     DrawerTrackRow(
                         track = track,
-                        isSelected = index == state.currentTrackIndex,
-                        isPlaying = index == state.currentTrackIndex && state.isActivelyPlaying,
+                        isSelected = isThisSelected,
+                        isPlaying = isThisSelected && state.isActivelyPlaying,
                         accentColor = accentColor,
                         onClick = { onSelectTrack(index) }
                     )
@@ -2140,7 +2660,6 @@ private fun SwipeUpTracklistDrawer(
 
         // Deck Controls Section: Sleep Timer, Shuffle/Repeat, RPM, VU, Volume, Pitch & Warmth
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            // Sleep Timer Row
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2212,7 +2731,6 @@ private fun SwipeUpTracklistDrawer(
                 }
             }
 
-            // Shuffle / Repeat / RPM / VU Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2255,7 +2773,6 @@ private fun SwipeUpTracklistDrawer(
                     }
                 }
 
-                // 33 1/3 & 45 RPM toggle pills
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -2283,7 +2800,6 @@ private fun SwipeUpTracklistDrawer(
                     }
                 }
 
-                // Compact Stereo VU bars
                 Column(
                     modifier = Modifier.width(64.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2293,7 +2809,6 @@ private fun SwipeUpTracklistDrawer(
                 }
             }
 
-            // Master Volume Slider
             val activeSpotifyDevice = connectedSpotify?.devices?.firstOrNull {
                 it.id == state.selectedDeviceId || it.isActive
             }
@@ -2337,7 +2852,6 @@ private fun SwipeUpTracklistDrawer(
                 )
             }
 
-            // Pitch Tempo Slider
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2372,7 +2886,6 @@ private fun SwipeUpTracklistDrawer(
                 )
             }
 
-            // Wax Crackle Slider (Demo Deck)
             if (state.playbackSource == PlaybackSource.DEMO_ENGINE) {
                 Column {
                     Row(
