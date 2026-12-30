@@ -151,6 +151,7 @@ fun MinimalTurntableScreen(
     onVolumeChange: (Float, Boolean) -> Unit,
     onSelectDevice: (String) -> Unit,
     onRefreshDevices: () -> Unit,
+    onWakeThisDevice: () -> Unit,
     onSelectRpm: (RpmMode) -> Unit,
     onPitchChange: (Float) -> Unit,
     onResetPitch: () -> Unit,
@@ -527,6 +528,12 @@ fun MinimalTurntableScreen(
             (maxWidth - 120.dp).coerceAtLeast(190.dp)
         }
 
+        val nowPlayingAlpha by animateFloatAsState(
+            targetValue = if (isDrawerOpen) 0f else 1f,
+            animationSpec = tween(durationMillis = 200),
+            label = "nowPlayingDrawerFade"
+        )
+
         NowPlayingMinimalBlock(
             trackTitle = state.currentTrack?.title ?: album.title,
             albumSubtitle = "${album.title}  ·  ${album.artist}",
@@ -538,19 +545,19 @@ fun MinimalTurntableScreen(
             onSkipPrevious = onSkipPrevious,
             onTogglePlayPause = onToggleStartStop,
             onSkipNext = onSkipNext,
-            modifier = if (isLandscapeWide) {
+            modifier = (if (isLandscapeWide) {
                 Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 74.dp, end = 34.dp)
                     .width(rightPanelWidth)
-                    .zIndex(90f)
             } else {
                 Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 16.dp, start = 68.dp, end = 68.dp)
                     .fillMaxWidth()
-                    .zIndex(90f)
-            }
+            })
+                .alpha(nowPlayingAlpha)
+                .zIndex(90f)
         )
 
         // 4. Minimal Corner Icons (Auto-fade smoothly in Immersive Desk Mode!)
@@ -745,6 +752,7 @@ fun MinimalTurntableScreen(
                 onVolumeChange = onVolumeChange,
                 onSelectDevice = onSelectDevice,
                 onRefreshDevices = onRefreshDevices,
+                onWakeThisDevice = onWakeThisDevice,
                 onSelectRpm = onSelectRpm,
                 onPitchChange = onPitchChange,
                 onResetPitch = onResetPitch,
@@ -1006,7 +1014,7 @@ private fun DrawScope.drawVinylGroovesAndSheen(
         val col = if (isClassicVinyl) {
             if (i % 3 == 0) waxSheenColor.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.06f)
         } else {
-            if (i % 3 == 0) Color.Black.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
+            if (i % 3 == 0) Color.Black.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.07f)
         }
         drawCircle(
             color = col,
@@ -1020,14 +1028,14 @@ private fun DrawScope.drawVinylGroovesAndSheen(
     trackBoundaries.forEach { boundary ->
         val r = outerGroove - span * boundary
         drawCircle(
-            color = Color.Black.copy(alpha = 0.50f),
+            color = Color.Black.copy(alpha = if (isClassicVinyl) 0.50f else 0.24f),
             radius = r,
             center = center,
-            style = Stroke(width = 2.8f)
+            style = Stroke(width = 2.4f)
         )
         drawCircle(
-            color = Color.White.copy(alpha = 0.15f),
-            radius = r + 1.6f,
+            color = Color.White.copy(alpha = 0.12f),
+            radius = r + 1.5f,
             center = center,
             style = Stroke(width = 0.8f)
         )
@@ -1327,6 +1335,7 @@ private fun SwipeUpTracklistDrawer(
     onVolumeChange: (Float, Boolean) -> Unit,
     onSelectDevice: (String) -> Unit,
     onRefreshDevices: () -> Unit,
+    onWakeThisDevice: () -> Unit,
     onSelectRpm: (RpmMode) -> Unit,
     onPitchChange: (Float) -> Unit,
     onResetPitch: () -> Unit,
@@ -1451,34 +1460,50 @@ private fun SwipeUpTracklistDrawer(
                     )
                 }
 
-                if (connectedSpotify.devices.isEmpty()) {
-                    Text(
-                        text = "No active Spotify devices — open Spotify on your tablet or speaker",
-                        color = palette.textMuted,
-                        fontSize = 11.sp
-                    )
-                } else {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(end = 4.dp)
-                    ) {
-                        items(connectedSpotify.devices, key = { it.id }) { dev ->
-                            val isSelected = dev.id == state.selectedDeviceId || dev.isActive
+                val hasLocalMobileDevice = connectedSpotify.devices.any {
+                    it.type.equals("Tablet", ignoreCase = true) ||
+                        it.type.equals("Smartphone", ignoreCase = true)
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(end = 4.dp)
+                ) {
+                    if (!hasLocalMobileDevice) {
+                        item(key = "wake-this-tablet") {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isSelected) GrooveColors.SpotifyGreen else palette.surfacePill)
-                                    .clickable { onSelectDevice(dev.id) }
+                                    .background(palette.surfacePill)
+                                    .border(1.dp, GrooveColors.SpotifyGreen.copy(alpha = 0.6f), RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onWakeThisDevice)
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
                                 Text(
-                                    text = dev.name,
-                                    color = if (isSelected) Color(0xFF061B0D) else palette.textSecondary,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    text = "+ Wake This Tablet",
+                                    color = if (palette.isDark) GrooveColors.SpotifyGreen else Color(0xFF0E7D36),
+                                    fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp,
                                     maxLines = 1
                                 )
                             }
+                        }
+                    }
+                    items(connectedSpotify.devices, key = { it.id }) { dev ->
+                        val isSelected = dev.id == state.selectedDeviceId || dev.isActive
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isSelected) GrooveColors.SpotifyGreen else palette.surfacePill)
+                                .clickable { onSelectDevice(dev.id) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = dev.name,
+                                color = if (isSelected) Color(0xFF061B0D) else palette.textSecondary,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -1589,7 +1614,12 @@ private fun SwipeUpTracklistDrawer(
                 }
             }
 
-            // Master Volume Slider (Demo Deck + Spotify Connect)
+            // Master Volume Slider (Demo Deck + Spotify Connect devices that support remote volume)
+            val activeSpotifyDevice = connectedSpotify?.devices?.firstOrNull {
+                it.id == state.selectedDeviceId || it.isActive
+            }
+            val volumeSupported = state.playbackSource == PlaybackSource.DEMO_ENGINE ||
+                (activeSpotifyDevice?.supportsVolume != false)
             var localVol by remember(state.volume) { mutableFloatStateOf(state.volume) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1604,6 +1634,7 @@ private fun SwipeUpTracklistDrawer(
                 )
                 Slider(
                     value = localVol,
+                    enabled = volumeSupported,
                     onValueChange = {
                         localVol = it
                         onVolumeChange(it, false)
@@ -1620,11 +1651,10 @@ private fun SwipeUpTracklistDrawer(
                         .height(24.dp)
                 )
                 Text(
-                    text = "${(localVol * 100).toInt()}%",
+                    text = if (volumeSupported) "${(localVol * 100).toInt()}%" else "REMOTE",
                     color = palette.textMuted,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    modifier = Modifier.width(30.dp)
+                    fontSize = 10.sp
                 )
             }
 

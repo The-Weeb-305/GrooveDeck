@@ -62,6 +62,7 @@ fun SpotifySettingsDialog(
     onSelectVinylStyle: (VinylStyle) -> Unit,
     onSelectDevice: (String) -> Unit,
     onRefreshDevices: () -> Unit,
+    onWakeThisDevice: () -> Unit,
     onSaveClientId: (String) -> Unit,
     onLaunchSpotifyLogin: () -> Unit,
     onDisconnectSpotify: () -> Unit,
@@ -306,41 +307,63 @@ fun SpotifySettingsDialog(
                                     )
                                 }
 
-                                if (spotifyState.devices.isEmpty()) {
-                                    Text(
-                                        text = "No active devices found. Open Spotify on your tablet or speaker.",
-                                        color = palette.textSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                } else {
-                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        spotifyState.devices.forEach { dev ->
-                                            val isSelected = dev.id == selectedDeviceId || dev.isActive
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(
-                                                        if (isSelected) GrooveColors.SpotifyGreen else palette.surfacePill
-                                                    )
-                                                    .clickable { onSelectDevice(dev.id) }
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Devices,
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) Color(0xFF061B0D) else palette.textSecondary,
-                                                    modifier = Modifier.size(15.dp)
+                                val hasMobile = spotifyState.devices.any {
+                                    it.type.equals("Tablet", ignoreCase = true) ||
+                                        it.type.equals("Smartphone", ignoreCase = true)
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    if (!hasMobile) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(palette.surfacePill)
+                                                .border(1.dp, GrooveColors.SpotifyGreen.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                                .clickable(onClick = onWakeThisDevice)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Devices,
+                                                contentDescription = null,
+                                                tint = if (palette.isDark) GrooveColors.SpotifyGreen else Color(0xFF0E7D36),
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "+ Wake Spotify on This Tablet",
+                                                color = if (palette.isDark) GrooveColors.SpotifyGreen else Color(0xFF0E7D36),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                    spotifyState.devices.forEach { dev ->
+                                        val isSelected = dev.id == selectedDeviceId || dev.isActive
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    if (isSelected) GrooveColors.SpotifyGreen else palette.surfacePill
                                                 )
-                                                Text(
-                                                    text = "${dev.name} (${dev.type})",
-                                                    color = if (isSelected) Color(0xFF061B0D) else palette.textPrimary,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                    fontSize = 12.sp
-                                                )
-                                            }
+                                                .clickable { onSelectDevice(dev.id) }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Devices,
+                                                contentDescription = null,
+                                                tint = if (isSelected) Color(0xFF061B0D) else palette.textSecondary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "${dev.name} (${dev.type})",
+                                                color = if (isSelected) Color(0xFF061B0D) else palette.textPrimary,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                fontSize = 12.sp
+                                            )
                                         }
                                     }
                                 }

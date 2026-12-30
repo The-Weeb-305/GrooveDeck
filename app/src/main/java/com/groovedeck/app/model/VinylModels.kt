@@ -83,7 +83,8 @@ data class SpotifyDevice(
     val name: String,
     val type: String,
     val isActive: Boolean,
-    val volumePercent: Int
+    val volumePercent: Int,
+    val supportsVolume: Boolean = true
 )
 
 sealed interface SpotifyConnectionState {
@@ -148,7 +149,9 @@ data class TurntableUiState(
     val spotifyClientId: String = "",
     val statusToast: String? = null,
     val showSettingsDialog: Boolean = false,
-    val isLoadingSpotifyLibrary: Boolean = false
+    val isLoadingSpotifyLibrary: Boolean = false,
+    val isSearchingSpotify: Boolean = false,
+    val remoteSearchResults: List<VinylAlbum> = emptyList()
 ) {
     val visibleShelfItems: List<VinylAlbum>
         get() {
@@ -162,12 +165,23 @@ data class TurntableUiState(
             if (q.isBlank()) {
                 return byFilter.ifEmpty { allCatalogItems }
             }
-            return byFilter.filter { album ->
+            val localMatches = byFilter.filter { album ->
                 album.title.contains(q, ignoreCase = true) ||
                     album.artist.contains(q, ignoreCase = true) ||
                     album.genre.contains(q, ignoreCase = true) ||
                     album.tracks.any { it.title.contains(q, ignoreCase = true) }
             }
+            if (shelfFilter == ShelfFilter.DEMO || remoteSearchResults.isEmpty()) {
+                return localMatches
+            }
+            val remoteFiltered = when (shelfFilter) {
+                ShelfFilter.ALL -> remoteSearchResults
+                ShelfFilter.ALBUMS -> remoteSearchResults.filter { it.itemType == VinylItemType.ALBUM }
+                ShelfFilter.PLAYLISTS -> remoteSearchResults.filter { it.itemType == VinylItemType.PLAYLIST }
+                ShelfFilter.DEMO -> emptyList()
+            }
+            val seenIds = localMatches.mapTo(HashSet()) { it.id }
+            return localMatches + remoteFiltered.filter { it.id !in seenIds }
         }
 
     val centeredShelfItem: VinylAlbum

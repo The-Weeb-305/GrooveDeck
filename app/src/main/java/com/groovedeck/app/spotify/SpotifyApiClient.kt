@@ -217,6 +217,143 @@ class SpotifyApiClient(
         return result
     }
 
+    /**
+     * Searches the global Spotify catalog for albums and playlists not in the user's library.
+     * Respects Spotify's 2026 Personal-tier maximum of 10 results per type.
+     */
+    suspend fun searchCatalog(query: String, limit: Int = 10): Result<List<VinylAlbum>> {
+        val clean = query.trim()
+        if (clean.isBlank()) return Result.success(emptyList())
+        val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+        val safeLimit = limit.coerceIn(1, 10)
+        return authedGet("/search?q=$encoded&type=album,playlist&limit=$safeLimit") { raw ->
+            val root = JSONObject(raw)
+            val results = mutableListOf<VinylAlbum>()
+
+            // 1. Catalog Albums
+            val albumsArr = root.optJSONObject("albums")?.optJSONArray("items")
+            if (albumsArr != null) {
+                for (i in 0 until albumsArr.length()) {
+                    val a = albumsArr.optJSONObject(i) ?: continue
+                    val id = a.optString("id")
+                    val uri = a.optString("uri")
+                    if (id.isBlank() || uri.isBlank()) continue
+                    val title = a.optString("name", "Untitled Album")
+                    val year = a.optString("release_date", "").take(4).ifBlank { "LP" }
+                    val artistsArr = a.optJSONArray("artists")
+                    val artistNames = buildList {
+                        if (artistsArr != null) {
+                            for (k in 0 until artistsArr.length()) {
+                                artistsArr.optJSONObject(k)?.optString("name")
+                                    ?.takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                    }.joinToString(", ").ifBlank { "Unknown Artist" }
+                    val coverUrl = a.optJSONArray("images")?.optJSONObject(0)
+                        ?.optString("url")?.takeIf { it.isNotBlank() }
+                    val totalTracks = a.optInt("total_tracks", 1).coerceAtLeast(1)
+                    val palette = WAX_PRESSINGS[abs(id.hashCode()) % WAX_PRESSINGS.size]
+
+                    results += VinylAlbum(
+                        id = "sp-album-$id",
+                        uri = uri,
+                        title = title,
+                        artist = artistNames,
+                        year = year,
+                        catalogCode = "SPOTIFY CATALOG",
+                        genre = "Spotify Album",
+                        itemType = VinylItemType.ALBUM,
+                        coverUrl = coverUrl,
+                        accentColor = palette.accent,
+                        secondaryColor = palette.secondary,
+                        vinylColor = palette.wax,
+                        vinylSheenColor = palette.sheen,
+                        synthStyle = null,
+                        tracks = listOf(
+                            VinylTrack("$id-loading", uri, title, artistNames, 1, 210_000L)
+                        ),
+                        isDemo = false,
+                        totalTrackCount = totalTracks
+                    )
+                }
+            }
+
+            // 2. Catalog Playlists (Spotify search can contain null entries in playlists.items)
+            val playlistsArr = root.optJSONObject("playlists")?.optJSONArray("items")
+            if (playlistsArr != null) {
+                for (i in 0 until playlistsArr.length()) {
+                    val p = playlistsArr.optJSONObject(i) ?: continue
+                    val id = p.optString("id")
+                    val uri = p.optString("uri")
+                    if (id.isBlank() || uri.isBlank()) continue
+                    val title = p.optString("name", "Untitled Playlist")
+                    val owner = p.optJSONObject("owner")?.optString("display_name")
+                        ?.takeIf { it.isNotBlank() } ?: "Spotify"
+                    val coverUrl = p.optJSONArray("images")?.optJSONObject(0)
+                        ?.optString("url")?.takeIf { it.isNotBlank() }
+                    val totalTracks = p.optJSONObject("tracks")?.optInt("total", 1)
+                        ?: p.optJSONObject("items")?.optInt("total", 1)
+                        ?: 1
+                    val palette = WAX_PRESSINGS[abs(id.hashCode()) % WAX_PRESSINGS.size]
+
+                    results += VinylAlbum(
+                        id = "sp-playlist-$id",
+                        uri = uri,
+                        title = title,
+                        artist = owner,
+                        year = "PLAYLIST",
+                        catalogCode = "SPOTIFY SEARCH",
+                        genre = "Spotify Playlist",
+                        itemType = VinylItemType.PLAYLIST,
+                        coverUrl = coverUrl,
+                        accentColor = palette.accent,
+                        secondaryColor = palette.secondary,
+                        vinylColor = palette.wax,
+                        vinylSheenColor = palette.sheen,
+                        synthStyle = null,
+                        tracks = listOf(
+                            VinylTrack("$id-loading", uri, title, owner, 1, 210_000L)
+                        ),
+                        isDemo = false,
+                        totalTrackCount = totalTracks.coerceAtLeast(1)
+                    )
+                }
+            }
+
+            results
+        }
+    }
+
+    suspend fun getAlbumTracks(albumSpotifyId: String, artistFallback: String = ""): Result<List<VinylTrack>> =
+        authedGet("/albums/$albumSpotifyId/tracks?limit=30") { raw ->
+            val items = JSONObject(raw).optJSONArray("items") ?: return@authedGet emptyList()
+            buildList {
+                for (i in 0 until items.length()) {
+                    val t = items.optJSONObject(i) ?: continue
+                    val name = t.optString("name").takeIf { it.isNotBlank() } ?: continue
+                    val artistsArr = t.optJSONArray("artists")
+                    val artistName = buildList {
+                        if (artistsArr != null) {
+                            for (a in 0 until artistsArr.length()) {
+                                artistsArr.optJSONObject(a)?.optString("name")
+                                    ?.takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                    }.joinToString(", ").ifBlank { artistFallback }
+                    add(
+                        VinylTrack(
+                            id = t.optString("id", "$albumSpotifyId-$i"),
+                            uri = t.optString("uri"),
+                            title = name,
+                            artist = artistName,
+                            trackNumber = t.optInt("track_number", i + 1),
+                            durationMs = t.optLong("duration_ms", 180_000L).coerceAtLeast(10_000L)
+                        )
+                    )
+                }
+            }
+        }
+
     suspend fun getDevices(): Result<List<SpotifyDevice>> = authedGet("/me/player/devices") { raw ->
         val arr = JSONObject(raw).optJSONArray("devices") ?: return@authedGet emptyList()
         buildList {
@@ -228,7 +365,8 @@ class SpotifyApiClient(
                         name = d.optString("name", "Spotify Device"),
                         type = d.optString("type", "Speaker"),
                         isActive = d.optBoolean("is_active", false),
-                        volumePercent = d.optInt("volume_percent", 80)
+                        volumePercent = d.optInt("volume_percent", 80),
+                        supportsVolume = d.optBoolean("supports_volume", true)
                     )
                 )
             }
@@ -373,10 +511,13 @@ class SpotifyApiClient(
         }.getOrDefault("")
         return when (statusCode) {
             401 -> "Spotify session expired. Please sign in again."
-            403 -> if (apiMessage.contains("PREMIUM", ignoreCase = true)) {
-                "Spotify Premium is required to control playback."
-            } else {
-                "Spotify denied access ($apiMessage). Ensure your account is allowlisted in your Spotify Developer Dashboard."
+            403 -> when {
+                apiMessage.contains("volume", ignoreCase = true) ->
+                    "This Spotify Connect device (e.g. Fire TV / TV) controls volume with its own remote."
+                apiMessage.contains("PREMIUM", ignoreCase = true) ->
+                    "Spotify Premium is required to control playback."
+                else ->
+                    "Spotify denied access ($apiMessage). Ensure your account is allowlisted in your Spotify Developer Dashboard."
             }
             404 -> "No active Spotify device found. Open Spotify on your tablet, phone, or speaker first."
             429 -> "Spotify rate limit reached—slow down scrubbing briefly."

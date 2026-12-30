@@ -237,13 +237,43 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private var searchJob: Job? = null
+
     fun setSearchQuery(query: String) {
+        val clean = query.trim()
+        searchJob?.cancel()
         _uiState.update {
             it.copy(
                 searchQuery = query,
                 shelfIndex = 0,
-                showAlbumInfoOverlay = false
+                showAlbumInfoOverlay = false,
+                remoteSearchResults = if (clean.length < 2) emptyList() else it.remoteSearchResults,
+                isSearchingSpotify = false
             )
+        }
+        if (clean.length < 2) return
+        if (_uiState.value.spotifyState !is SpotifyConnectionState.Connected) return
+
+        searchJob = viewModelScope.launch {
+            delay(420L)
+            _uiState.update { it.copy(isSearchingSpotify = true) }
+            spotifyApi.searchCatalog(clean, limit = 10)
+                .onSuccess { results ->
+                    _uiState.update { state ->
+                        if (state.searchQuery.trim() == clean) {
+                            state.copy(
+                                remoteSearchResults = results,
+                                isSearchingSpotify = false,
+                                shelfIndex = 0
+                            )
+                        } else {
+                            state.copy(isSearchingSpotify = false)
+                        }
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isSearchingSpotify = false) }
+                }
         }
     }
 
@@ -300,8 +330,12 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
             spotifyPollJob?.cancel()
             loadDemoTrackAsync(album, if (isSameAlbum) _uiState.value.currentTrackIndex else 0, resetCursor = !isSameAlbum)
         } else {
-            if (album.itemType == VinylItemType.PLAYLIST && album.tracks.size <= 1) {
+            val needsTrackFetch = album.tracks.size <= 1 &&
+                album.tracks.firstOrNull()?.id?.endsWith("-loading") == true
+            if (album.itemType == VinylItemType.PLAYLIST && (album.tracks.size <= 1 || needsTrackFetch)) {
                 loadSpotifyPlaylistTracks(album)
+            } else if (album.itemType == VinylItemType.ALBUM && needsTrackFetch) {
+                loadSpotifyAlbumTracks(album)
             }
             playCurrentSpotifyTrack()
             startSpotifyPolling()
@@ -458,6 +492,12 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         val clamped = volume.coerceIn(0f, 1f)
         _uiState.update { it.copy(volume = clamped) }
         if (_uiState.value.playbackSource == PlaybackSource.SPOTIFY_CONNECT && commitRemote) {
+            val connected = _uiState.value.spotifyState as? SpotifyConnectionState.Connected
+            val dev = connected?.devices?.firstOrNull { it.id == resolveDeviceId() }
+            if (dev != null && !dev.supportsVolume) {
+                showToast("${dev.name} uses its own remote for volume.")
+                return
+            }
             viewModelScope.launch {
                 spotifyApi.setVolume((clamped * 100f).toInt(), resolveDeviceId())
                     .onFailure { showToast(it.message ?: "Volume adjustment not supported on this device") }
@@ -486,21 +526,87 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private var pendingSelectLocalDevice: Boolean = false
+
+    fun wakeSpotifyOnThisDevice(context: Context) {
+        pendingSelectLocalDevice = true
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage("com.spotify.music")?.apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val uriIntent = android.content.Intent(
+            android.content.Intent.ACTION_VIEW,
+            Uri.parse("spotify:")
+        ).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        val launched = runCatching {
+            when {
+                launchIntent != null -> context.startActivity(launchIntent)
+                else -> context.startActivity(uriIntent)
+            }
+            true
+        }.getOrDefault(false)
+
+        if (launched) {
+            showToast("Play/tap once in Spotify to wake this tablet, then switch back to Scratchify!")
+        } else {
+            pendingSelectLocalDevice = false
+            showToast("Spotify app isn't installed on this tablet. Install Spotify from Google Play first.")
+        }
+    }
+
+    fun onAppResumed() {
+        val state = _uiState.value
+        if (state.spotifyState !is SpotifyConnectionState.Connected) return
+        viewModelScope.launch {
+            refreshDevicesAndMaybeSelectLocal()
+            if (pendingSelectLocalDevice) {
+                delay(1600L)
+                refreshDevicesAndMaybeSelectLocal()
+                pendingSelectLocalDevice = false
+            }
+        }
+    }
+
+    private suspend fun refreshDevicesAndMaybeSelectLocal() {
+        val connected = _uiState.value.spotifyState as? SpotifyConnectionState.Connected ?: return
+        spotifyApi.getDevices().onSuccess { devices ->
+            val modelName = android.os.Build.MODEL.orEmpty()
+            val localDevice = devices.firstOrNull { dev ->
+                dev.name.contains(modelName, ignoreCase = true) ||
+                    dev.type.equals("Tablet", ignoreCase = true) ||
+                    dev.type.equals("Smartphone", ignoreCase = true)
+            }
+            val active = if (pendingSelectLocalDevice && localDevice != null) {
+                localDevice
+            } else {
+                devices.firstOrNull { it.isActive } ?: devices.firstOrNull()
+            }
+
+            _uiState.update {
+                it.copy(
+                    selectedDeviceId = active?.id ?: it.selectedDeviceId,
+                    volume = active?.let { d -> (d.volumePercent / 100f).coerceIn(0f, 1f) } ?: it.volume,
+                    spotifyState = connected.copy(
+                        devices = devices,
+                        activeDeviceName = active?.name
+                    )
+                )
+            }
+
+            if (pendingSelectLocalDevice && localDevice != null) {
+                pendingSelectLocalDevice = false
+                spotifyApi.transferPlayback(localDevice.id, play = _uiState.value.isActivelyPlaying)
+                    .onSuccess { showToast("Connected to this device: ${localDevice.name}") }
+            }
+        }
+    }
+
     fun refreshSpotifyDevices() {
         viewModelScope.launch {
-            val connected = _uiState.value.spotifyState as? SpotifyConnectionState.Connected ?: return@launch
-            spotifyApi.getDevices().onSuccess { devices ->
-                val active = devices.firstOrNull { it.isActive } ?: devices.firstOrNull()
-                _uiState.update {
-                    it.copy(
-                        selectedDeviceId = active?.id ?: it.selectedDeviceId,
-                        spotifyState = connected.copy(
-                            devices = devices,
-                            activeDeviceName = active?.name
-                        )
-                    )
-                }
-            }
+            refreshDevicesAndMaybeSelectLocal()
         }
     }
 
@@ -764,24 +870,38 @@ class TurntableViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             spotifyApi.getPlaylistTracks(rawId).onSuccess { loadedTracks ->
                 if (loadedTracks.isNotEmpty()) {
-                    _uiState.update { state ->
-                        val updatedPlaylist = playlist.copy(
-                            tracks = loadedTracks,
-                            totalTrackCount = loadedTracks.size
-                        )
-                        val updatedCatalog = state.allCatalogItems.map {
-                            if (it.id == playlist.id) updatedPlaylist else it
-                        }
-                        state.copy(
-                            allCatalogItems = updatedCatalog,
-                            selectedAlbum = if (state.selectedAlbum.id == playlist.id) updatedPlaylist else state.selectedAlbum,
-                            durationMs = if (state.selectedAlbum.id == playlist.id) {
-                                loadedTracks.getOrNull(state.currentTrackIndex)?.durationMs ?: state.durationMs
-                            } else state.durationMs
-                        )
-                    }
+                    updateAlbumTracksInState(playlist, loadedTracks)
                 }
             }
+        }
+    }
+
+    private fun loadSpotifyAlbumTracks(album: VinylAlbum) {
+        val rawId = album.id.removePrefix("sp-album-")
+        if (rawId.isBlank()) return
+        viewModelScope.launch {
+            spotifyApi.getAlbumTracks(rawId, artistFallback = album.artist).onSuccess { loadedTracks ->
+                if (loadedTracks.isNotEmpty()) {
+                    updateAlbumTracksInState(album, loadedTracks)
+                }
+            }
+        }
+    }
+
+    private fun updateAlbumTracksInState(target: VinylAlbum, loadedTracks: List<com.groovedeck.app.model.VinylTrack>) {
+        _uiState.update { state ->
+            val updated = target.copy(
+                tracks = loadedTracks,
+                totalTrackCount = loadedTracks.size
+            )
+            state.copy(
+                allCatalogItems = state.allCatalogItems.map { if (it.id == target.id) updated else it },
+                remoteSearchResults = state.remoteSearchResults.map { if (it.id == target.id) updated else it },
+                selectedAlbum = if (state.selectedAlbum.id == target.id) updated else state.selectedAlbum,
+                durationMs = if (state.selectedAlbum.id == target.id) {
+                    loadedTracks.getOrNull(state.currentTrackIndex)?.durationMs ?: state.durationMs
+                } else state.durationMs
+            )
         }
     }
 

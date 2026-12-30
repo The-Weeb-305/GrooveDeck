@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -26,12 +27,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.groovedeck.app.model.AppScreen
 import com.groovedeck.app.model.ThemeMode
 import com.groovedeck.app.ui.components.MinimalTurntableScreen
@@ -48,7 +52,19 @@ fun GrooveDeckScreen(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isDark = state.themeMode == ThemeMode.DARK
+
+    // Auto-refresh Spotify Connect devices when returning to Scratchify (e.g. after waking Spotify on this tablet)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Sync system status bar icon contrast with Light/Dark theme
     SideEffect {
@@ -124,6 +140,7 @@ fun GrooveDeckScreen(
                             onVolumeChange = viewModel::setVolume,
                             onSelectDevice = viewModel::selectSpotifyDevice,
                             onRefreshDevices = viewModel::refreshSpotifyDevices,
+                            onWakeThisDevice = { viewModel.wakeSpotifyOnThisDevice(context) },
                             onSelectRpm = viewModel::setRpmMode,
                             onPitchChange = viewModel::setPitchPercent,
                             onResetPitch = viewModel::resetPitchQuartzLock,
@@ -172,6 +189,7 @@ fun GrooveDeckScreen(
                     onSelectVinylStyle = viewModel::setVinylStyle,
                     onSelectDevice = viewModel::selectSpotifyDevice,
                     onRefreshDevices = viewModel::refreshSpotifyDevices,
+                    onWakeThisDevice = { viewModel.wakeSpotifyOnThisDevice(context) },
                     onSaveClientId = viewModel::saveSpotifyClientId,
                     onLaunchSpotifyLogin = { viewModel.startSpotifyLogin(context) },
                     onDisconnectSpotify = viewModel::disconnectSpotify,

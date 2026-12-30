@@ -214,9 +214,11 @@ fun RecordShelfScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Sleek top-left Search Bar
+                    // Sleek top-left Search Bar (searches library + full Spotify catalog when connected)
                     TopSearchPill(
                         query = state.searchQuery,
+                        isSearching = state.isSearchingSpotify,
+                        isSpotifyConnected = state.spotifyState is SpotifyConnectionState.Connected,
                         onQueryChange = {
                             onDismissAlbumInfo()
                             onSearchQueryChange(it)
@@ -286,6 +288,8 @@ fun RecordShelfScreen(
                     ) {
                         TopSearchPill(
                             query = state.searchQuery,
+                            isSearching = state.isSearchingSpotify,
+                            isSpotifyConnected = state.spotifyState is SpotifyConnectionState.Connected,
                             onQueryChange = {
                                 onDismissAlbumInfo()
                                 onSearchQueryChange(it)
@@ -631,6 +635,8 @@ fun RecordShelfScreen(
 @Composable
 private fun TopSearchPill(
     query: String,
+    isSearching: Boolean,
+    isSpotifyConnected: Boolean,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -657,7 +663,7 @@ private fun TopSearchPill(
         ) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Search albums, playlists...",
+                    text = if (isSpotifyConnected) "Search all Spotify albums..." else "Search albums, playlists...",
                     color = palette.textMuted,
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -677,7 +683,13 @@ private fun TopSearchPill(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        if (query.isNotEmpty()) {
+        if (isSearching) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 1.8.dp,
+                color = GrooveColors.SpotifyGreen
+            )
+        } else if (query.isNotEmpty()) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Clear search",
