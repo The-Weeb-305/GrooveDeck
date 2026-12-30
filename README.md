@@ -1,24 +1,23 @@
-# GrooveDeck — Tactile Hi-Fi Vinyl Turntable for Android Tablets
+# GrooveDeck — Minimalist 3D Record Shelf & Picture-Disc Turntable for Android Tablets
 
-**GrooveDeck** is a native **Kotlin + Jetpack Compose** Android application designed for tablets and large screens. It turns your **Spotify Saved Albums** (or built-in offline **Demo Pressings**) into collectible vinyl records on a mid-century hi-fi direct-drive turntable that you can physically spin, hold, scrub, and scratch.
+**GrooveDeck** is a native **Kotlin + Jetpack Compose** Android application designed for tablets and large screens. It pairs a **3D Cover-Flow Record Shelf** with an ultra-clean **Full-Bleed Picture-Disc Turntable**—powered by **Spotify Connect (Albums + Playlists)** and a zero-setup offline **Demo Vinyl Scratch Engine**.
 
 ---
 
-## Highlights
+## Experience & Gestures
 
-* **Tablet-First Studio Console:** Two-pane landscape layout (`>= 800dp`) pairing a full walnut-and-aluminum turntable plinth on the left with a tactile vinyl record crate & tracklist drawer on the right (cleanly adapts to portrait phones as well).
-* **Interactive Spinning Vinyl & Tonearm (`Compose Canvas`):**
-  * Machined platter with 72 rotating strobe dots, red Technics-style strobe lamp, micro-grooves, per-track lead-in separator rings, dynamic specular light reflections, and rotating center album artwork.
-  * **Direct Rotational Touch Physics:** Place your finger on the record to hold it still, spin it forward/backward to scrub, or scratch in real time.
-  * **Draggable Articulated S-Shaped Tonearm:** Tap or drag the headshell across the grooves to drop the needle onto any track, or lift it off to pause.
-* **Built-In Demo Deck with Real-Time Vinyl Audio Engine (`AudioTrack`):**
-  * Works out of the box with **zero account setup**—ideal for recruiters and quick demos.
-  * Procedurally synthesizes 4 distinct multi-track vinyl pressings (*Midnight Velvet*, *Neon Expressway*, *Kyoto Rain*, *Solaris Dub*) into stereo PCM buffers and resamples them dynamically so **real-time reverse DJ scratching, motor spin-up/spin-down pitch glide, 33⅓ / 45 RPM speed shifts, ±16% pitch tempo fader, and analog vinyl crackle** all affect the live audio!
-  * Live **Dual Analog VU Meters** driven by stereo RMS amplitude.
-* **Spotify Connect & Saved Albums Integration (OAuth 2.0 PKCE + Web API):**
-  * Authenticate securely via **RFC 7636 PKCE** using Android Custom Tabs (`groovedeck://callback`)—no client secret shipped in the APK.
-  * Fetches your Spotify Saved Albums (`GET /v1/me/albums`) and renders each album sleeve with a colored vinyl pressing peeking out of the cardboard jacket.
-  * Controls active Spotify Connect playback (`play`, `pause`, `seek`) directly from the platter and tonearm.
+### 1. 3D Record Shelf Browser
+* **Perspective Shelf Geometry:** One large front-facing square cover in the center, adjacent covers tilted inward (`±54°`), and outer records stacked edge-on (`±82°`) like real vinyl sleeves on a shelf.
+* **Roulette Fast-Swipe Physics:** Drag slowly to browse one record at a time, or **flick fast** to send the shelf spinning with decelerating momentum & haptic clicks so it lands almost randomly.
+* **Tap for Info / Hold to Spin:** Tap the centered cover to reveal clean album/playlist metadata; **tap & hold** to drop the record onto the turntable.
+* **Dynamic Album Ambient Glow:** Matte obsidian backdrop softly tints to match the centered album's colors.
+* **Unified Filter Pill:** Filter cleanly across **All / Albums / Playlists / Demo**.
+
+### 2. Ultra-Clean Picture-Disc Turntable
+* **Full-Bleed Picture Disc:** Album/playlist artwork fills the entire spinning vinyl surface with realistic pressed micro-grooves, per-track lead-in bands, sweeping studio light sheen, and a brushed steel center spindle.
+* **Direct Vinyl Touch Physics:** Touch & hold the vinyl to brake, spin forward or backward to scrub or **live DJ scratch**, or tap any groove ring to drop the needle straight onto that track.
+* **Bottom-Right Articulated Tonearm:** Tap to lift/drop the needle, or drag across the record grooves to cue.
+* **Swipe-Up Tracklist & Deck Drawer (`^`):** Keeps the turntable screen completely uncluttered until you swipe up from the bottom-right tab to pick tracks or tweak **33⅓ / 45 RPM**, **±16% Quartz-Lock Pitch Tempo**, **Analog Vinyl Warmth**, and live stereo **VU meters**.
 
 ---
 
@@ -26,35 +25,33 @@
 
 ```mermaid
 flowchart LR
-    UI["Jetpack Compose Tablet UI\n(TurntablePlatterStage, AnalogControls, VinylCratePanel)"]
+    SHELF["RecordShelfScreen\n(3D Cover-Flow + Roulette Fling + Haptics)"]
+    PLAYER["MinimalTurntableScreen\n(Picture-Disc Canvas + Bottom-Right Tonearm + Swipe-Up Drawer)"]
     VM["TurntableViewModel\n(60fps Physics Loop & StateFlow)"]
-    PHYS["TurntablePhysics\n(Angular Drag, Torque Inertia, Groove Geometry)"]
+    PHYS["TurntablePhysics & ShelfGeometry\n(Angular Drag, Torque Inertia, 3D Transforms)"]
     AUDIO["VinylAudioEngine\n(AudioTrack Fractional Resampler + Synth + Crackle)"]
-    AUTH["SpotifyAuthManager\n(OAuth 2.0 PKCE + Custom Tabs)"]
-    API["SpotifyApiClient\n(OkHttp + Web API /me/albums & /me/player)"]
+    SPOT["SpotifyAuthManager & SpotifyApiClient\n(OAuth 2.0 PKCE + Albums/Playlists/Connect API)"]
 
-    UI <--> VM
+    SHELF <--> VM
+    PLAYER <--> VM
     VM --> PHYS
     VM --> AUDIO
-    VM --> AUTH
-    VM --> API
-    AUTH --> API
+    VM --> SPOT
 ```
 
 ---
 
 ## Installing the Pre-Built APK
 
-1. Download **`GrooveDeck-v1.0.0.apk`** from the [Releases](../../releases) page (or build it locally with `./gradlew assembleRelease`).
-2. Transfer the APK to your Android tablet or phone (Android 8.0 / API 26+).
-3. Open the APK and allow installing from unknown sources when prompted.
-4. Launch **GrooveDeck**—Demo Deck works immediately!
+1. Download **`GrooveDeck-v1.1.0.apk`** from the [Releases](../../releases) page (or build locally with `./gradlew assembleRelease`).
+2. Install on your Android tablet or phone (**Android 8.0+ / API 26+**).
+3. Launch **GrooveDeck**—the 7 curated Demo Albums & Playlists work immediately offline with real-time vinyl audio & scratching!
 
 ---
 
 ## Connecting Your Spotify Account (Optional)
 
-Because Spotify’s Personal Developer tier caps apps at 5 allowlisted users and requires a Premium account for playback control, GrooveDeck lets you enter your own Spotify Client ID directly inside the app (no recompiling required):
+Enter your own Spotify Client ID directly inside the app (no recompiling required):
 
 1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and create an app.
 2. Under **Redirect URIs**, add:
@@ -62,27 +59,17 @@ Because Spotify’s Personal Developer tier caps apps at 5 allowlisted users and
    groovedeck://callback
    ```
 3. Copy your **Client ID**.
-4. In GrooveDeck, tap the **Settings (gear)** icon, paste your Client ID, and tap **Sign In with Spotify**.
-5. Open Spotify on your tablet (or any Spotify Connect speaker/device) so Spotify has an active playback device, then switch the top tab to **SPOTIFY** and drop the needle!
-
-*(Alternatively, copy `local.properties.example` to `local.properties` and set `SPOTIFY_CLIENT_ID=...` before running `./gradlew assembleDebug`.)*
+4. Tap the **Settings (gear)** icon in the top-right corner of GrooveDeck, paste your Client ID, and tap **Sign In with Spotify**.
+5. Open Spotify on your tablet (or any Spotify Connect speaker/device) so Spotify has an active playback device, then browse your **Albums** and **Playlists** on the 3D shelf and tap & hold to spin!
 
 ---
 
 ## Building & Testing Locally
 
 ```bash
-# Run JVM unit tests (TurntablePhysics + RFC 7636 PKCE test vectors)
+# Run JVM unit tests (TurntablePhysics, ShelfGeometry, RFC 7636 PKCE)
 ./gradlew testDebugUnitTest
 
-# Build debug APK -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew assembleDebug
+# Build compact R8-shrunk release APK (~1.5 MB)
+./gradlew assembleRelease
 ```
-
-## Tech Stack
-
-* **Kotlin 2.0** & **Jetpack Compose** (Material 3, Custom `Canvas`, gesture `pointerInput`, spring animations)
-* **Android `AudioTrack`** (44.1 kHz stereo real-time PCM fractional-rate resampling & procedural vinyl DSP)
-* **OkHttp 4** & **AndroidX Browser (Custom Tabs)** for Spotify OAuth 2.0 PKCE + Web API
-* **Coil** for async album cover artwork loading
-* **JUnit 4** & **GitHub Actions** CI for automated testing and APK builds

@@ -3,6 +3,7 @@ package com.groovedeck.app.spotify
 import com.groovedeck.app.model.SpotifyDevice
 import com.groovedeck.app.model.SpotifyUser
 import com.groovedeck.app.model.VinylAlbum
+import com.groovedeck.app.model.VinylItemType
 import com.groovedeck.app.model.VinylTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,7 +25,7 @@ data class SpotifyPlaybackSnapshot(
 
 /**
  * Coroutine-based Spotify Web API client for Personal-tier compatible endpoints:
- * user profile, saved albums crate, playback devices, and turntable playback control.
+ * user profile, saved albums, user playlists, playlist tracks, devices, and turntable playback control.
  */
 class SpotifyApiClient(
     private val authManager: SpotifyAuthManager,
@@ -34,14 +35,13 @@ class SpotifyApiClient(
         private const val BASE_URL = "https://api.spotify.com/v1"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        // Collectible vinyl wax palettes assigned deterministically per Spotify album
         private val WAX_PRESSINGS = listOf(
             VinylPalette(0xFFE5A952, 0xFF2E2219, 0xFF101012, 0xFF33312F, "180G BLACK"),
             VinylPalette(0xFFFF6B57, 0xFF331819, 0xFF3C0E14, 0xFF83222E, "RUBY WAX"),
-            VinylPalette(0xFFF2BC64, 0xFF2F2414, 0xFF3E260C, 0xFF8C5B1F, "AMBER WAX"),
+            VinylPalette(0xFF5BD4B0, 0xFF142E2B, 0xFF102A26, 0xFF25645A, "TEAL WAX"),
             VinylPalette(0xFF63B8F6, 0xFF13243B, 0xFF0E213C, 0xFF285591, "COBALT WAX"),
-            VinylPalette(0xFF74D69B, 0xFF162D23, 0xFF102A1F, 0xFF245D44, "EMERALD WAX"),
-            VinylPalette(0xFFE6D4B8, 0xFF2D2720, 0xFF27221D, 0xFF544B41, "CREAM SMOKE")
+            VinylPalette(0xFFB084F7, 0xFF241638, 0xFF1B122B, 0xFF4F3280, "VIOLET WAX"),
+            VinylPalette(0xFFFF8F4C, 0xFF381D14, 0xFF2D1610, 0xFF7B3B25, "AMBER WAX")
         )
     }
 
@@ -97,6 +97,7 @@ class SpotifyApiClient(
                                     id = tJson.optString("id", "$id-$t"),
                                     uri = tJson.optString("uri"),
                                     title = tJson.optString("name", "Track ${t + 1}"),
+                                    artist = artistNames,
                                     trackNumber = tJson.optInt("track_number", t + 1),
                                     durationMs = tJson.optLong("duration_ms", 180_000L).coerceAtLeast(10_000L)
                                 )
@@ -107,13 +108,14 @@ class SpotifyApiClient(
 
                 val palette = WAX_PRESSINGS[abs(id.hashCode()) % WAX_PRESSINGS.size]
                 albums += VinylAlbum(
-                    id = id,
+                    id = "sp-album-$id",
                     uri = uri,
                     title = title,
                     artist = artistNames,
                     year = year,
-                    catalogCode = "SPOTIFY • ${palette.pressingLabel}",
-                    genre = "Saved LP",
+                    catalogCode = "SPOTIFY LP",
+                    genre = "Saved Album",
+                    itemType = VinylItemType.ALBUM,
                     coverUrl = coverUrl,
                     accentColor = palette.accent,
                     secondaryColor = palette.secondary,
@@ -121,13 +123,99 @@ class SpotifyApiClient(
                     vinylSheenColor = palette.sheen,
                     synthStyle = null,
                     tracks = tracks.ifEmpty {
-                        listOf(VinylTrack("$id-0", uri, title, 1, 210_000L))
+                        listOf(VinylTrack("$id-0", uri, title, artistNames, 1, 210_000L))
                     },
-                    isDemo = false
+                    isDemo = false,
+                    totalTrackCount = albumJson.optInt("total_tracks", tracks.size)
                 )
             }
             albums
         }
+
+    suspend fun getUserPlaylists(limit: Int = 20): Result<List<VinylAlbum>> =
+        authedGet("/me/playlists?limit=$limit") { raw ->
+            val root = JSONObject(raw)
+            val items = root.optJSONArray("items") ?: return@authedGet emptyList()
+            val playlists = mutableListOf<VinylAlbum>()
+            for (i in 0 until items.length()) {
+                val pl = items.optJSONObject(i) ?: continue
+                val id = pl.optString("id")
+                val uri = pl.optString("uri")
+                if (id.isBlank() || uri.isBlank()) continue
+                val title = pl.optString("name", "Untitled Playlist")
+                val owner = pl.optJSONObject("owner")?.optString("display_name")
+                    ?.takeIf { it.isNotBlank() } ?: "Spotify Playlist"
+                val imagesArr = pl.optJSONArray("images")
+                val coverUrl = imagesArr?.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }
+                val totalTracks = pl.optJSONObject("tracks")?.optInt("total", 0)
+                    ?: pl.optJSONObject("items")?.optInt("total", 0)
+                    ?: 0
+                val palette = WAX_PRESSINGS[abs(id.hashCode()) % WAX_PRESSINGS.size]
+
+                playlists += VinylAlbum(
+                    id = "sp-playlist-$id",
+                    uri = uri,
+                    title = title,
+                    artist = owner,
+                    year = "PLAYLIST",
+                    catalogCode = "SPOTIFY MIX",
+                    genre = "Playlist",
+                    itemType = VinylItemType.PLAYLIST,
+                    coverUrl = coverUrl,
+                    accentColor = palette.accent,
+                    secondaryColor = palette.secondary,
+                    vinylColor = palette.wax,
+                    vinylSheenColor = palette.sheen,
+                    synthStyle = null,
+                    tracks = listOf(
+                        VinylTrack("$id-loading", uri, title, owner, 1, 210_000L)
+                    ),
+                    isDemo = false,
+                    totalTrackCount = totalTracks.coerceAtLeast(1)
+                )
+            }
+            playlists
+        }
+
+    suspend fun getPlaylistTracks(playlistSpotifyId: String, limit: Int = 30): Result<List<VinylTrack>> {
+        // Spotify Dec 2026 Personal tier uses /playlists/{id}/items; fall back to /tracks if needed
+        val primary = authedGet("/playlists/$playlistSpotifyId/items?limit=$limit") { raw ->
+            parsePlaylistTracksJson(raw, playlistSpotifyId)
+        }
+        if (primary.isSuccess && primary.getOrNull()?.isNotEmpty() == true) return primary
+
+        return authedGet("/playlists/$playlistSpotifyId/tracks?limit=$limit") { raw ->
+            parsePlaylistTracksJson(raw, playlistSpotifyId)
+        }
+    }
+
+    private fun parsePlaylistTracksJson(raw: String, playlistId: String): List<VinylTrack> {
+        val arr = JSONObject(raw).optJSONArray("items") ?: return emptyList()
+        val result = mutableListOf<VinylTrack>()
+        for (i in 0 until arr.length()) {
+            val wrapper = arr.optJSONObject(i) ?: continue
+            val tJson = wrapper.optJSONObject("item") ?: wrapper.optJSONObject("track") ?: continue
+            val name = tJson.optString("name").takeIf { it.isNotBlank() } ?: continue
+            val artistsArr = tJson.optJSONArray("artists")
+            val artistName = buildList {
+                if (artistsArr != null) {
+                    for (a in 0 until artistsArr.length()) {
+                        artistsArr.optJSONObject(a)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }.joinToString(", ")
+
+            result += VinylTrack(
+                id = tJson.optString("id", "$playlistId-$i"),
+                uri = tJson.optString("uri"),
+                title = name,
+                artist = artistName,
+                trackNumber = result.size + 1,
+                durationMs = tJson.optLong("duration_ms", 180_000L).coerceAtLeast(10_000L)
+            )
+        }
+        return result
+    }
 
     suspend fun getDevices(): Result<List<SpotifyDevice>> = authedGet("/me/player/devices") { raw ->
         val arr = JSONObject(raw).optJSONArray("devices") ?: return@authedGet emptyList()
@@ -178,14 +266,14 @@ class SpotifyApiClient(
         }
     }
 
-    suspend fun playAlbum(
-        albumUri: String,
+    suspend fun playContext(
+        contextUri: String,
         trackIndex: Int,
         positionMs: Long = 0L,
         deviceId: String? = null
     ): Result<Unit> {
         val payload = JSONObject().apply {
-            put("context_uri", albumUri)
+            put("context_uri", contextUri)
             put("offset", JSONObject().put("position", trackIndex.coerceAtLeast(0)))
             put("position_ms", positionMs.coerceAtLeast(0L))
         }.toString()
