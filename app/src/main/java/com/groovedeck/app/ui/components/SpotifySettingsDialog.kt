@@ -27,6 +27,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,12 +40,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.groovedeck.app.model.DeckSettings
+import com.groovedeck.app.model.DeskClockMode
+import com.groovedeck.app.model.PlinthSurface
+import com.groovedeck.app.model.SpinSpeedFeel
 import com.groovedeck.app.model.SpotifyConnectionState
 import com.groovedeck.app.model.ThemeMode
 import com.groovedeck.app.model.VinylStyle
@@ -54,12 +61,21 @@ import com.groovedeck.app.ui.theme.LocalGroovePalette
 @Composable
 fun SpotifySettingsDialog(
     currentClientId: String,
-    currentThemeMode: ThemeMode,
-    currentVinylStyle: VinylStyle,
+    settings: DeckSettings,
+    accentColor: Color,
     selectedDeviceId: String?,
     spotifyState: SpotifyConnectionState,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectVinylStyle: (VinylStyle) -> Unit,
+    onSelectPlinthSurface: (PlinthSurface) -> Unit,
+    onSelectSpinSpeedFeel: (SpinSpeedFeel) -> Unit,
+    onSelectDeskClockMode: (DeskClockMode) -> Unit,
+    onToggleHideDemoTracks: (Boolean) -> Unit,
+    onToggleKeepScreenAwake: (Boolean) -> Unit,
+    onToggleImmersiveFullScreen: (Boolean) -> Unit,
+    onToggleHaptics: (Boolean) -> Unit,
+    onToggleNeedleDropSfx: (Boolean) -> Unit,
+    onToggleAutoPlayOnLoad: (Boolean) -> Unit,
     onSelectDevice: (String) -> Unit,
     onRefreshDevices: () -> Unit,
     onWakeThisDevice: () -> Unit,
@@ -69,6 +85,7 @@ fun SpotifySettingsDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalGroovePalette.current
+    val onAccentText = if (accentColor.luminance() > 0.52f) Color(0xFF0C0C0E) else Color.White
     var clientIdInput by remember(currentClientId) { mutableStateOf(currentClientId) }
     val clipboard = LocalClipboardManager.current
     var copiedRedirect by remember { mutableStateOf(false) }
@@ -86,9 +103,10 @@ fun SpotifySettingsDialog(
                     fontSize = 20.sp
                 )
                 Text(
-                    text = "APPEARANCE · VINYL STYLE · SPOTIFY CONNECT",
-                    color = palette.textMuted,
+                    text = "DECK DESIGN · TACTILE AUDIO · SPOTIFY CONNECT",
+                    color = accentColor,
                     fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
                     letterSpacing = 0.9.sp
                 )
@@ -100,117 +118,174 @@ fun SpotifySettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // 1. Light / Dark Appearance Toggle
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(
-                        text = "APPEARANCE",
-                        color = palette.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.sp
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.surfacePill)
-                            .border(1.dp, palette.borderSubtle, RoundedCornerShape(14.dp))
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ThemeMode.entries.forEach { mode ->
-                            val selected = mode == currentThemeMode
-                            Row(
+                SettingsSectionHeader("APPEARANCE")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.surfacePill)
+                        .border(1.dp, palette.borderSubtle, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ThemeMode.entries.forEach { mode ->
+                        val selected = mode == settings.themeMode
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) accentColor else Color.Transparent)
+                                .clickable { onSelectThemeMode(mode) }
+                                .padding(vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (mode == ThemeMode.DARK) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                                contentDescription = mode.label,
+                                tint = if (selected) onAccentText else palette.textSecondary,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) palette.chipSelectedBg else Color.Transparent)
-                                    .clickable { onSelectThemeMode(mode) }
-                                    .padding(vertical = 9.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (mode == ThemeMode.DARK) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                                    contentDescription = mode.label,
-                                    tint = if (selected) palette.chipSelectedText else palette.textSecondary,
-                                    modifier = Modifier
-                                        .padding(end = 6.dp)
-                                        .size(16.dp)
-                                )
-                                Text(
-                                    text = "${mode.label} Mode",
-                                    color = if (selected) palette.chipSelectedText else palette.textSecondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp
-                                )
-                            }
+                                    .padding(end = 6.dp)
+                                    .size(16.dp)
+                            )
+                            Text(
+                                text = "${mode.label} Mode",
+                                color = if (selected) onAccentText else palette.textSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }
 
                 // 2. Vinyl Pressing Style (Picture Disc vs Classic Grooved Vinyl)
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(
-                        text = "VINYL STYLE",
-                        color = palette.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.sp
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.surfacePill)
-                            .border(1.dp, palette.borderSubtle, RoundedCornerShape(14.dp))
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        VinylStyle.entries.forEach { style ->
-                            val selected = style == currentVinylStyle
-                            Row(
+                SettingsSectionHeader("VINYL STYLE")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.surfacePill)
+                        .border(1.dp, palette.borderSubtle, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    VinylStyle.entries.forEach { style ->
+                        val selected = style == settings.vinylStyle
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) accentColor else Color.Transparent)
+                                .clickable { onSelectVinylStyle(style) }
+                                .padding(vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Album,
+                                contentDescription = style.label,
+                                tint = if (selected) onAccentText else palette.textSecondary,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) palette.chipSelectedBg else Color.Transparent)
-                                    .clickable { onSelectVinylStyle(style) }
-                                    .padding(vertical = 9.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Album,
-                                    contentDescription = style.label,
-                                    tint = if (selected) palette.chipSelectedText else palette.textSecondary,
-                                    modifier = Modifier
-                                        .padding(end = 5.dp)
-                                        .size(15.dp)
-                                )
-                                Text(
-                                    text = style.label,
-                                    color = if (selected) palette.chipSelectedText else palette.textSecondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp
-                                )
-                            }
+                                    .padding(end = 5.dp)
+                                    .size(15.dp)
+                            )
+                            Text(
+                                text = style.label,
+                                color = if (selected) onAccentText else palette.textSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }
 
+                // 3. Plinth Surface (Minimal Matte / Dark Walnut / Brushed Silver)
+                SettingsSectionHeader("PLINTH SURFACE")
+                SegmentedChoiceRow(
+                    items = PlinthSurface.entries,
+                    selected = settings.plinthSurface,
+                    labelOf = { it.label },
+                    accentColor = accentColor,
+                    onAccentText = onAccentText,
+                    onSelect = onSelectPlinthSurface
+                )
+
+                // 4. Spin Speed Feel (Realistic vs Slow Aesthetic Drift)
+                SettingsSectionHeader("PLATTER SPIN FEEL")
+                SegmentedChoiceRow(
+                    items = SpinSpeedFeel.entries,
+                    selected = settings.spinSpeedFeel,
+                    labelOf = { it.label },
+                    accentColor = accentColor,
+                    onAccentText = onAccentText,
+                    onSelect = onSelectSpinSpeedFeel
+                )
+
+                // 5. Idle Desk Clock (Off / 12h / 24h)
+                SettingsSectionHeader("IDLE DESK CLOCK")
+                SegmentedChoiceRow(
+                    items = DeskClockMode.entries,
+                    selected = settings.deskClockMode,
+                    labelOf = { it.label },
+                    accentColor = accentColor,
+                    onAccentText = onAccentText,
+                    onSelect = onSelectDeskClockMode
+                )
+
                 HorizontalDivider(color = palette.borderSubtle)
 
-                // 3. Spotify Connect Setup & Device Picker
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "SPOTIFY CONNECT (OAUTH 2.0 PKCE)",
-                        color = palette.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.sp
+                // 6. Tactile, Display & Library Switch Toggles
+                SettingsSectionHeader("TURNTABLE & LIBRARY OPTIONS")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsToggleRow(
+                        title = "Hide Demo Tracks & Tab",
+                        subtitle = "Show only your Spotify library & catalog",
+                        checked = settings.hideDemoTracks,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleHideDemoTracks
                     )
+                    SettingsToggleRow(
+                        title = "Needle-Drop Sound Effect",
+                        subtitle = "Subtle analog stylus thump & crackle when dropping arm",
+                        checked = settings.needleDropSfxEnabled,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleNeedleDropSfx
+                    )
+                    SettingsToggleRow(
+                        title = "Auto-Play on Record Load",
+                        subtitle = "Start platter motor & drop needle as soon as LP loads",
+                        checked = settings.autoPlayOnLoad,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleAutoPlayOnLoad
+                    )
+                    SettingsToggleRow(
+                        title = "Haptic Feedback",
+                        subtitle = "Tactile ticks while flipping & spinning the record shelf",
+                        checked = settings.hapticsEnabled,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleHaptics
+                    )
+                    SettingsToggleRow(
+                        title = "Keep Screen Awake",
+                        subtitle = "Prevent tablet display from dimming on the turntable",
+                        checked = settings.keepScreenAwake,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleKeepScreenAwake
+                    )
+                    SettingsToggleRow(
+                        title = "Immersive Full-Screen",
+                        subtitle = "Auto-hide Android system bars in turntable desk mode",
+                        checked = settings.immersiveFullScreen,
+                        accentColor = accentColor,
+                        onCheckedChange = onToggleImmersiveFullScreen
+                    )
+                }
+
+                HorizontalDivider(color = palette.borderSubtle)
+
+                // 7. Spotify Connect Setup & Device Picker
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsSectionHeader("SPOTIFY CONNECT (OAUTH 2.0 PKCE)")
 
                     Text(
                         text = "Add the Redirect URI below in developer.spotify.com/dashboard, paste your Client ID, and sign in. (groovedeck://callback is also supported.)",
@@ -218,6 +293,22 @@ fun SpotifySettingsDialog(
                         fontSize = 12.sp,
                         lineHeight = 16.sp
                     )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(accentColor.copy(alpha = 0.12f))
+                            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 11.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "New in v3.0: Tap Reconnect once to grant permissions for Recently Played & saving albums to your Spotify Library.",
+                            color = palette.textPrimary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
 
                     Row(
                         modifier = Modifier
@@ -265,11 +356,11 @@ fun SpotifySettingsDialog(
                         placeholder = { Text("Paste Client ID from Spotify Dashboard", fontSize = 12.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.textPrimary,
+                            focusedBorderColor = accentColor,
                             unfocusedBorderColor = palette.borderStrong,
                             focusedTextColor = palette.textPrimary,
                             unfocusedTextColor = palette.textPrimary,
-                            focusedLabelColor = palette.textPrimary,
+                            focusedLabelColor = accentColor,
                             unfocusedLabelColor = palette.textMuted
                         ),
                         modifier = Modifier.fillMaxWidth()
@@ -415,4 +506,113 @@ fun SpotifySettingsDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SettingsSectionHeader(title: String) {
+    val palette = LocalGroovePalette.current
+    Text(
+        text = title,
+        color = palette.textMuted,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        fontSize = 10.sp,
+        letterSpacing = 1.sp
+    )
+}
+
+@Composable
+private fun <T> SegmentedChoiceRow(
+    items: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    accentColor: Color,
+    onAccentText: Color,
+    onSelect: (T) -> Unit
+) {
+    val palette = LocalGroovePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surfacePill)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(14.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        items.forEach { item ->
+            val isSelected = item == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSelected) accentColor else Color.Transparent)
+                    .clickable { onSelect(item) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = labelOf(item),
+                    color = if (isSelected) onAccentText else palette.textSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accentColor: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LocalGroovePalette.current
+    val onAccentText = if (accentColor.luminance() > 0.52f) Color(0xFF0C0C0E) else Color.White
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surfacePill)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp
+            )
+            Text(
+                text = subtitle,
+                color = palette.textMuted,
+                fontSize = 11.sp,
+                lineHeight = 14.sp
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = onAccentText,
+                checkedTrackColor = accentColor,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.background,
+                uncheckedBorderColor = palette.borderStrong
+            )
+        )
+    }
 }

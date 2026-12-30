@@ -1,6 +1,5 @@
 package com.groovedeck.app.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -8,10 +7,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,28 +14,36 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -65,6 +68,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -81,6 +85,8 @@ import com.groovedeck.app.model.ShelfFilter
 import com.groovedeck.app.model.SpotifyConnectionState
 import com.groovedeck.app.model.TurntableUiState
 import com.groovedeck.app.model.VinylAlbum
+import com.groovedeck.app.model.VinylItemType
+import com.groovedeck.app.model.VinylStyle
 import com.groovedeck.app.ui.theme.GrooveColors
 import com.groovedeck.app.ui.theme.LocalGroovePalette
 import kotlinx.coroutines.delay
@@ -92,9 +98,10 @@ import kotlin.random.Random
 /**
  * Screen 1 — Clean 3D Cover-Flow / Record Shelf Browser:
  * - Oversized hero square cover on tablets, inward-tilted neighbors, and edge-on stacked spines
- * - Top minimal Search Bar + Filter Pill (All / Albums / Playlists / Demo) + Settings icon
- * - High-velocity roulette fling with haptic ticks
- * - Tap centered cover for Album Info; Tap + Hold to drop onto the Picture-Disc Turntable
+ * - Top minimal Search Bar (Albums, Songs, Playlists) + Filter Pill + Random Spin + Settings
+ * - High-velocity roulette fling with optional haptic ticks
+ * - Tap centered cover for 180° 3D back-cover sleeve flip (tracklist + Save ♥ + Spin)
+ * - Tap + Hold to slide vinyl out of sleeve and drop onto the Turntable
  */
 @Composable
 fun RecordShelfScreen(
@@ -102,8 +109,11 @@ fun RecordShelfScreen(
     onSelectFilter: (ShelfFilter) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onCenteredIndexChanged: (Int) -> Unit,
-    onToggleAlbumInfo: () -> Unit,
-    onDismissAlbumInfo: () -> Unit,
+    onToggleSleeveFlip: () -> Unit,
+    onResetSleeveFlip: () -> Unit,
+    onToggleSaveAlbum: (VinylAlbum) -> Unit,
+    onRequestAlbumColors: (VinylAlbum) -> Unit,
+    onRandomSpin: () -> Unit,
     onOpenTurntableForAlbum: (VinylAlbum) -> Unit,
     onOpenSettings: () -> Unit,
     onRefreshSpotify: () -> Unit,
@@ -116,6 +126,7 @@ fun RecordShelfScreen(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val hapticsEnabled by rememberUpdatedState(state.settings.hapticsEnabled)
 
     val shelfPosition = remember { Animatable(state.shelfIndex.toFloat()) }
     var lastTickIndex by remember { mutableIntStateOf(state.shelfIndex) }
@@ -126,27 +137,71 @@ fun RecordShelfScreen(
         lastTickIndex = clamped
     }
 
+    // Random Spin Roulette Trigger
+    var handledSpinNonce by remember { mutableIntStateOf(state.randomSpinNonce) }
+    LaunchedEffect(state.randomSpinNonce) {
+        if (state.randomSpinNonce != handledSpinNonce) {
+            handledSpinNonce = state.randomSpinNonce
+            if (itemCount >= 4) {
+                val direction = if (Random.nextBoolean()) 1 else -1
+                val delta = Random.nextInt(9, 19) * direction
+                val target = (shelfPosition.value.roundToInt() + delta).toFloat()
+                val durationMs = (900 + abs(delta) * 55).coerceIn(950, 1750)
+                shelfPosition.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(
+                        durationMillis = durationMs,
+                        easing = CubicBezierEasing(0.12f, 0.86f, 0.22f, 1.0f)
+                    )
+                )
+            } else if (itemCount in 2..3) {
+                val currentIdx = ShelfGeometry.wrapIndex(shelfPosition.value.roundToInt(), itemCount)
+                val candidates = (0 until itemCount).filter { it != currentIdx }
+                val target = candidates[Random.nextInt(candidates.size)].toFloat()
+                shelfPosition.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(
+                        dampingRatio = 0.72f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            }
+        }
+    }
+
     val liveCenterWrapped = if (itemCount > 0) {
         ShelfGeometry.wrapIndex(shelfPosition.value.roundToInt(), itemCount)
     } else 0
 
     LaunchedEffect(liveCenterWrapped, itemCount) {
-        if (itemCount > 0 && liveCenterWrapped != lastTickIndex) {
-            lastTickIndex = liveCenterWrapped
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onCenteredIndexChanged(liveCenterWrapped)
+        if (itemCount > 0) {
+            // Pre-extract real colors for centered cover and neighbors
+            for (offset in -1..1) {
+                val neighborIdx = ShelfGeometry.wrapIndex(liveCenterWrapped + offset, itemCount)
+                items.getOrNull(neighborIdx)?.let(onRequestAlbumColors)
+            }
+            if (liveCenterWrapped != lastTickIndex) {
+                lastTickIndex = liveCenterWrapped
+                if (hapticsEnabled) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onCenteredIndexChanged(liveCenterWrapped)
+            }
         }
     }
 
     val centeredAlbum = items.getOrElse(liveCenterWrapped) { state.selectedAlbum }
+    val resolvedAccentArgb = state.resolveAccentArgb(centeredAlbum)
+    val resolvedSecondaryArgb = state.resolveSecondaryArgb(centeredAlbum)
+
     val ambientAccent by animateColorAsState(
-        targetValue = Color(centeredAlbum.accentColor),
-        animationSpec = tween(durationMillis = 520),
+        targetValue = Color(resolvedAccentArgb),
+        animationSpec = tween(durationMillis = 480),
         label = "shelfAmbientAccent"
     )
     val ambientSecondary by animateColorAsState(
-        targetValue = Color(centeredAlbum.secondaryColor),
-        animationSpec = tween(durationMillis = 520),
+        targetValue = Color(resolvedSecondaryArgb),
+        animationSpec = tween(durationMillis = 480),
         label = "shelfAmbientSecondary"
     )
 
@@ -166,7 +221,9 @@ fun RecordShelfScreen(
                 if (holdProgress >= 1f) {
                     isHoldingCenter = false
                     holdProgress = 0f
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (hapticsEnabled) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
                     latestOpenTurntable(latestCenteredAlbum)
                     break
                 }
@@ -176,6 +233,8 @@ fun RecordShelfScreen(
             holdProgress = 0f
         }
     }
+
+    val isSpotifyConnected = state.spotifyState is SpotifyConnectionState.Connected
 
     Box(
         modifier = modifier
@@ -199,7 +258,7 @@ fun RecordShelfScreen(
             )
         }
 
-        // Top Bar: Search Bar + Minimal Filter Pill + Settings Icon
+        // Top Bar: Search Bar + Minimal Filter Pill + Random Spin + Refresh + Settings
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -207,49 +266,68 @@ fun RecordShelfScreen(
                 .align(Alignment.TopCenter)
                 .zIndex(200f)
         ) {
-            val isWideTop = maxWidth >= 780.dp
+            val isWideTop = maxWidth >= 820.dp
             if (isWideTop) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Sleek top-left Search Bar (searches library + full Spotify catalog when connected)
                     TopSearchPill(
                         query = state.searchQuery,
                         isSearching = state.isSearchingSpotify,
-                        isSpotifyConnected = state.spotifyState is SpotifyConnectionState.Connected,
+                        isSpotifyConnected = isSpotifyConnected,
+                        accentColor = ambientAccent,
                         onQueryChange = {
-                            onDismissAlbumInfo()
+                            onResetSleeveFlip()
                             onSearchQueryChange(it)
                         },
-                        modifier = Modifier.width(260.dp)
+                        modifier = Modifier.width(250.dp)
                     )
 
-                    // Center Filter Pill
                     ShelfFilterBar(
+                        filters = state.availableFilters,
                         selectedFilter = state.shelfFilter,
+                        accentColor = ambientAccent,
                         onSelectFilter = {
-                            onDismissAlbumInfo()
+                            onResetSleeveFlip()
                             onSelectFilter(it)
                         }
                     )
 
-                    // Right corner Refresh + Settings
                     Row(
-                        modifier = Modifier.width(260.dp),
+                        modifier = Modifier.width(250.dp),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (items.size > 1) {
+                            IconButton(
+                                onClick = onRandomSpin,
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surfacePill)
+                                    .border(1.dp, palette.borderSubtle, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Casino,
+                                    contentDescription = "Random Roulette Spin",
+                                    tint = ambientAccent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
                         if (state.isLoadingSpotifyLibrary) {
                             CircularProgressIndicator(
                                 modifier = Modifier
                                     .padding(end = 10.dp)
                                     .size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = GrooveColors.SpotifyGreen
+                                color = ambientAccent
                             )
-                        } else if (state.spotifyState is SpotifyConnectionState.Connected) {
+                        } else if (isSpotifyConnected) {
                             IconButton(
                                 onClick = onRefreshSpotify,
                                 modifier = Modifier
@@ -269,7 +347,7 @@ fun RecordShelfScreen(
                         }
 
                         SettingsCornerButton(
-                            isSpotifyConnected = state.spotifyState is SpotifyConnectionState.Connected,
+                            isSpotifyConnected = isSpotifyConnected,
                             onClick = onOpenSettings
                         )
                     }
@@ -284,27 +362,64 @@ fun RecordShelfScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TopSearchPill(
                             query = state.searchQuery,
                             isSearching = state.isSearchingSpotify,
-                            isSpotifyConnected = state.spotifyState is SpotifyConnectionState.Connected,
+                            isSpotifyConnected = isSpotifyConnected,
+                            accentColor = ambientAccent,
                             onQueryChange = {
-                                onDismissAlbumInfo()
+                                onResetSleeveFlip()
                                 onSearchQueryChange(it)
                             },
                             modifier = Modifier.weight(1f)
                         )
+                        if (items.size > 1) {
+                            IconButton(
+                                onClick = onRandomSpin,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surfacePill)
+                                    .border(1.dp, palette.borderSubtle, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Casino,
+                                    contentDescription = "Random Roulette Spin",
+                                    tint = ambientAccent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        if (isSpotifyConnected && !state.isLoadingSpotifyLibrary) {
+                            IconButton(
+                                onClick = onRefreshSpotify,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surfacePill)
+                                    .border(1.dp, palette.borderSubtle, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh Spotify Library",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                         SettingsCornerButton(
-                            isSpotifyConnected = state.spotifyState is SpotifyConnectionState.Connected,
+                            isSpotifyConnected = isSpotifyConnected,
                             onClick = onOpenSettings
                         )
                     }
                     ShelfFilterBar(
+                        filters = state.availableFilters,
                         selectedFilter = state.shelfFilter,
+                        accentColor = ambientAccent,
                         onSelectFilter = {
-                            onDismissAlbumInfo()
+                            onResetSleeveFlip()
                             onSelectFilter(it)
                         }
                     )
@@ -318,21 +433,45 @@ fun RecordShelfScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
+                val demoHiddenWithoutSpotify = state.settings.hideDemoTracks && !isSpotifyConnected
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "No matching records",
+                        text = if (demoHiddenWithoutSpotify) "Connect Spotify in Settings" else "No matching records",
                         color = palette.textPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 18.sp
                     )
                     Text(
-                        text = "Try a different search or filter",
+                        text = if (demoHiddenWithoutSpotify) {
+                            "Demo records are hidden — sign in to Spotify or re-enable Demo tracks in Settings"
+                        } else {
+                            "Try a different search or filter"
+                        },
                         color = palette.textMuted,
                         fontSize = 13.sp
                     )
+                    if (demoHiddenWithoutSpotify) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(GrooveColors.SpotifyGreen)
+                                .clickable(onClick = onOpenSettings)
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "OPEN SETTINGS",
+                                color = Color(0xFF0A0A0C),
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                letterSpacing = 0.9.sp
+                            )
+                        }
+                    }
                 }
             }
         } else {
@@ -342,10 +481,9 @@ fun RecordShelfScreen(
                     .padding(top = 66.dp, bottom = 58.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Generously sized hero cover for tablets ("Good Just make Bigger")
                 val coverSizeDp = minOf(maxWidth * 0.45f, maxHeight * 0.84f).coerceIn(220.dp, 540.dp)
                 val coverSizePx = with(density) { coverSizeDp.toPx() }
-                val cameraDistPx = with(density) { 15f * density.density }
+                val cameraDistPx = with(density) { 16f * density.density }
 
                 Box(
                     modifier = Modifier
@@ -356,7 +494,7 @@ fun RecordShelfScreen(
                                 onDragStart = {
                                     velocityTracker.resetTracking()
                                     isHoldingCenter = false
-                                    onDismissAlbumInfo()
+                                    onResetSleeveFlip()
                                     scope.launch { shelfPosition.stop() }
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
@@ -422,6 +560,8 @@ fun RecordShelfScreen(
                         if (abs(signedOffset) <= 4.6f) {
                             val tf = ShelfGeometry.computeCardTransform(signedOffset)
                             val isCenter = abs(signedOffset) < 0.35f
+                            val cardAccent = Color(state.resolveAccentArgb(album))
+
                             val holdScale by animateFloatAsState(
                                 targetValue = if (isCenter && isHoldingCenter) 1.045f else 1f,
                                 animationSpec = spring(dampingRatio = 0.7f, stiffness = 360f),
@@ -433,6 +573,16 @@ fun RecordShelfScreen(
                                 animationSpec = spring(dampingRatio = 0.78f, stiffness = 320f),
                                 label = "vinylSlideOut"
                             )
+
+                            val flipAngleDeg by animateFloatAsState(
+                                targetValue = if (isCenter && state.isSleeveFlipped) 180f else 0f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.82f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "sleeveFlipAngle"
+                            )
+                            val showingBackFace = flipAngleDeg > 90f
 
                             Box(
                                 modifier = Modifier
@@ -448,7 +598,7 @@ fun RecordShelfScreen(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                // Tactile vinyl record sliding smoothly out of the right edge of the sleeve on Tap + Hold!
+                                // Tactile vinyl record sliding smoothly out of the right edge of the sleeve on Tap + Hold
                                 if (isCenter && slideVinylFraction > 0.01f) {
                                     Box(
                                         modifier = Modifier
@@ -459,7 +609,7 @@ fun RecordShelfScreen(
                                             }
                                             .clip(CircleShape)
                                     ) {
-                                        if (state.vinylStyle == com.groovedeck.app.model.VinylStyle.PICTURE_DISC) {
+                                        if (state.vinylStyle == VinylStyle.PICTURE_DISC) {
                                             AlbumArtworkSurface(
                                                 album = album,
                                                 showTextOverlay = false,
@@ -469,9 +619,9 @@ fun RecordShelfScreen(
                                         Canvas(modifier = Modifier.fillMaxSize()) {
                                             val r = size.minDimension / 2f
                                             val c = Offset(size.width / 2f, size.height / 2f)
-                                            if (state.vinylStyle == com.groovedeck.app.model.VinylStyle.CLASSIC_VINYL) {
+                                            if (state.vinylStyle == VinylStyle.CLASSIC_VINYL) {
                                                 drawCircle(color = Color(album.vinylColor), radius = r, center = c)
-                                                drawCircle(color = Color(album.accentColor), radius = r * 0.36f, center = c)
+                                                drawCircle(color = cardAccent, radius = r * 0.36f, center = c)
                                             }
                                             for (g in 1..10) {
                                                 drawCircle(
@@ -486,9 +636,14 @@ fun RecordShelfScreen(
                                     }
                                 }
 
+                                // 3D Flippable Record Jacket
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .graphicsLayer {
+                                            rotationY = flipAngleDeg
+                                            cameraDistance = cameraDistPx
+                                        }
                                         .shadow(
                                             elevation = if (isCenter) 30.dp else 10.dp,
                                             shape = RoundedCornerShape(16.dp),
@@ -498,36 +653,42 @@ fun RecordShelfScreen(
                                         .clip(RoundedCornerShape(16.dp))
                                         .border(
                                             width = if (isCenter) 1.3.dp else 0.9.dp,
-                                            color = if (isCenter) palette.borderStrong else palette.borderSubtle,
+                                            color = if (isCenter) ambientAccent.copy(alpha = 0.55f) else palette.borderSubtle,
                                             shape = RoundedCornerShape(16.dp)
                                         )
-                                        .pointerInput(idx, isCenter) {
+                                        .pointerInput(idx, isCenter, state.isSleeveFlipped) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false)
                                                 val downTime = System.currentTimeMillis()
-                                                if (isCenter) {
+                                                if (isCenter && !state.isSleeveFlipped) {
                                                     isHoldingCenter = true
                                                 }
                                                 var moved = false
+                                                var childConsumed = down.isConsumed
                                                 while (true) {
                                                     val event = awaitPointerEvent()
+                                                    if (event.changes.any { it.isConsumed }) {
+                                                        childConsumed = true
+                                                        isHoldingCenter = false
+                                                    }
                                                     val change = event.changes.firstOrNull { it.id == down.id }
                                                     if (change == null || !change.pressed) {
                                                         val duration = System.currentTimeMillis() - downTime
-                                                        val wasHolding = isHoldingCenter
                                                         isHoldingCenter = false
-                                                        if (!moved && duration < 340L && wasHolding) {
-                                                            if (isCenter) onToggleAlbumInfo()
-                                                        } else if (!moved && !isCenter && duration < 340L) {
-                                                            onDismissAlbumInfo()
-                                                            scope.launch {
-                                                                shelfPosition.animateTo(
-                                                                    targetValue = shelfPosition.value + signedOffset,
-                                                                    animationSpec = spring(
-                                                                        dampingRatio = 0.8f,
-                                                                        stiffness = Spring.StiffnessMediumLow
+                                                        if (!moved && !childConsumed && duration < 340L) {
+                                                            if (isCenter) {
+                                                                onToggleSleeveFlip()
+                                                            } else {
+                                                                onResetSleeveFlip()
+                                                                scope.launch {
+                                                                    shelfPosition.animateTo(
+                                                                        targetValue = shelfPosition.value + signedOffset,
+                                                                        animationSpec = spring(
+                                                                            dampingRatio = 0.8f,
+                                                                            stiffness = Spring.StiffnessMediumLow
+                                                                        )
                                                                     )
-                                                                )
+                                                                }
                                                             }
                                                         }
                                                         break
@@ -540,44 +701,94 @@ fun RecordShelfScreen(
                                             }
                                         }
                                 ) {
-                                    AlbumArtworkSurface(
-                                        album = album,
-                                        showTextOverlay = album.coverUrl.isNullOrBlank(),
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-
-                                    if (!isCenter) {
-                                        val dimAlpha = (abs(signedOffset) * (if (palette.isDark) 0.22f else 0.14f))
-                                            .coerceIn(0f, if (palette.isDark) 0.62f else 0.42f)
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Color.Black.copy(alpha = dimAlpha))
+                                    if (!showingBackFace) {
+                                        AlbumArtworkSurface(
+                                            album = album,
+                                            showTextOverlay = album.coverUrl.isNullOrBlank(),
+                                            modifier = Modifier.fillMaxSize()
                                         )
-                                    }
 
-                                    // Hold-to-spin circular progress ring
-                                    if (isCenter && holdProgress > 0.04f) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Color.Black.copy(alpha = 0.30f * holdProgress)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Canvas(modifier = Modifier.size(94.dp)) {
-                                                drawCircle(
-                                                    color = Color.White.copy(alpha = 0.22f),
-                                                    style = Stroke(width = 4.5.dp.toPx())
+                                        // SONG badge for song search results
+                                        if (album.itemType == VinylItemType.SONG) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(12.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(Color(0xCC0D0D10))
+                                                    .border(1.dp, cardAccent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = cardAccent,
+                                                    modifier = Modifier.size(12.dp)
                                                 )
-                                                drawArc(
+                                                Text(
+                                                    text = "SONG",
                                                     color = Color.White,
-                                                    startAngle = -90f,
-                                                    sweepAngle = 360f * holdProgress,
-                                                    useCenter = false,
-                                                    style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round)
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 9.sp,
+                                                    letterSpacing = 0.8.sp
                                                 )
                                             }
                                         }
+
+                                        if (!isCenter) {
+                                            val dimAlpha = (abs(signedOffset) * (if (palette.isDark) 0.22f else 0.14f))
+                                                .coerceIn(0f, if (palette.isDark) 0.62f else 0.42f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = dimAlpha))
+                                            )
+                                        }
+
+                                        // Hold-to-spin circular progress ring
+                                        if (isCenter && holdProgress > 0.04f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.30f * holdProgress)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Canvas(modifier = Modifier.size(94.dp)) {
+                                                    drawCircle(
+                                                        color = Color.White.copy(alpha = 0.22f),
+                                                        style = Stroke(width = 4.5.dp.toPx())
+                                                    )
+                                                    drawArc(
+                                                        color = cardAccent,
+                                                        startAngle = -90f,
+                                                        sweepAngle = 360f * holdProgress,
+                                                        useCenter = false,
+                                                        style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        // Back of the record sleeve (mirrored horizontally so 180° Y rotation reads upright)
+                                        val canSaveToLibrary = isSpotifyConnected &&
+                                            !album.isDemo &&
+                                            album.itemType != VinylItemType.PLAYLIST &&
+                                            album.id != "sp-liked-songs"
+                                        AlbumBackCoverSurface(
+                                            album = album,
+                                            accentColor = cardAccent,
+                                            secondaryColor = Color(state.resolveSecondaryArgb(album)),
+                                            canSaveToLibrary = canSaveToLibrary,
+                                            isSavedInLibrary = state.isAlbumSavedInSpotify(album),
+                                            onToggleSave = { onToggleSaveAlbum(album) },
+                                            onSpinNow = { onOpenTurntableForAlbum(album) },
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer { scaleX = -1f }
+                                        )
                                     }
                                 }
                             }
@@ -594,16 +805,40 @@ fun RecordShelfScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = centeredAlbum.title,
+                        color = palette.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 19.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isSpotifyConnected &&
+                        !centeredAlbum.isDemo &&
+                        centeredAlbum.itemType != VinylItemType.PLAYLIST &&
+                        centeredAlbum.id != "sp-liked-songs"
+                    ) {
+                        val isSaved = state.isAlbumSavedInSpotify(centeredAlbum)
+                        Icon(
+                            imageVector = if (isSaved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isSaved) "Remove from Spotify Library" else "Save to Spotify Library",
+                            tint = if (isSaved) ambientAccent else palette.textMuted,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .clickable { onToggleSaveAlbum(centeredAlbum) }
+                        )
+                    }
+                }
                 Text(
-                    text = centeredAlbum.title,
-                    color = palette.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 19.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${centeredAlbum.artist}  •  Tap for info  •  Hold to spin",
+                    text = if (state.isSleeveFlipped) {
+                        "${centeredAlbum.artist}  •  Tap jacket to flip front  •  Tap SPIN to play"
+                    } else {
+                        "${centeredAlbum.artist}  •  Tap to flip sleeve  •  Hold to spin"
+                    },
                     color = palette.textMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -612,22 +847,249 @@ fun RecordShelfScreen(
                 )
             }
         }
+    }
+}
 
-        // Tap-for-Album-Info Frosted Glass Card
-        AnimatedVisibility(
-            visible = state.showAlbumInfoOverlay && items.isNotEmpty(),
-            enter = fadeIn(tween(200)) + slideInVertically(tween(240)) { it / 4 },
-            exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 4 },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 18.dp, start = 24.dp, end = 24.dp)
-                .zIndex(250f)
-        ) {
-            AlbumInfoGlassCard(
-                album = centeredAlbum,
-                onSpinNow = { onOpenTurntableForAlbum(centeredAlbum) },
-                onDismiss = onDismissAlbumInfo
+@Composable
+private fun AlbumBackCoverSurface(
+    album: VinylAlbum,
+    accentColor: Color,
+    secondaryColor: Color,
+    canSaveToLibrary: Boolean,
+    isSavedInLibrary: Boolean,
+    onToggleSave: () -> Unit,
+    onSpinNow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGroovePalette.current
+    val onAccentText = if (accentColor.luminance() > 0.52f) Color(0xFF101012) else Color.White
+    val isLoadingTracks = !album.isDemo &&
+        album.tracks.size <= 1 &&
+        album.tracks.firstOrNull()?.id?.endsWith("-loading") == true
+
+    val jacketBg = if (palette.isDark) Color(0xFF131317) else Color(0xFFF6F4EF)
+
+    Box(
+        modifier = modifier
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        jacketBg,
+                        secondaryColor.copy(alpha = if (palette.isDark) 0.40f else 0.14f),
+                        jacketBg
+                    )
+                )
             )
+            .padding(22.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Top LP back-cover header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "${album.itemType.label.uppercase()}  •  ${album.year}  •  ${album.totalTrackCount} TRACKS",
+                        color = accentColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = album.title,
+                        color = palette.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = album.artist,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (canSaveToLibrary) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSavedInLibrary) accentColor.copy(alpha = 0.20f)
+                                    else palette.surfacePill
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSavedInLibrary) accentColor else palette.borderSubtle,
+                                    shape = CircleShape
+                                )
+                                .clickable(onClick = onToggleSave),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isSavedInLibrary) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = if (isSavedInLibrary) "Remove from Library" else "Save to Library",
+                                tint = if (isSavedInLibrary) accentColor else palette.textSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accentColor)
+                            .clickable(onClick = onSpinNow)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Spin Record",
+                                tint = onAccentText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "SPIN",
+                                color = onAccentText,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = accentColor.copy(alpha = 0.28f), thickness = 1.dp)
+
+            // Back-jacket tracklist
+            if (isLoadingTracks) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accentColor
+                        )
+                        Text(
+                            text = "Reading sleeve tracklist...",
+                            color = palette.textMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    album.tracks.forEachIndexed { idx, track ->
+                        val isHighlightedSong = (album.itemType == VinylItemType.SONG || album.catalogCode == "RECENTLY SPUN") &&
+                            idx == album.initialTrackIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isHighlightedSong) accentColor.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "%02d".format(idx + 1),
+                                    color = if (isHighlightedSong) accentColor else palette.textMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = track.title,
+                                    color = if (isHighlightedSong) accentColor else palette.textPrimary,
+                                    fontWeight = if (isHighlightedSong) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = formatDurationMs(track.durationMs),
+                                color = palette.textMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = palette.borderSubtle, thickness = 1.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = album.catalogCode,
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = "TOTAL ${formatDurationMs(album.totalDurationMs)}",
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.8.sp
+                )
+            }
         }
     }
 }
@@ -637,6 +1099,7 @@ private fun TopSearchPill(
     query: String,
     isSearching: Boolean,
     isSpotifyConnected: Boolean,
+    accentColor: Color,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -646,7 +1109,11 @@ private fun TopSearchPill(
             .height(40.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(palette.surfacePill)
-            .border(1.dp, palette.borderSubtle, RoundedCornerShape(999.dp))
+            .border(
+                width = 1.dp,
+                color = if (query.isNotEmpty()) accentColor.copy(alpha = 0.6f) else palette.borderSubtle,
+                shape = RoundedCornerShape(999.dp)
+            )
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -654,7 +1121,7 @@ private fun TopSearchPill(
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = "Search",
-            tint = palette.textMuted,
+            tint = if (query.isNotEmpty()) accentColor else palette.textMuted,
             modifier = Modifier.size(17.dp)
         )
         Box(
@@ -663,7 +1130,7 @@ private fun TopSearchPill(
         ) {
             if (query.isEmpty()) {
                 Text(
-                    text = if (isSpotifyConnected) "Search all Spotify albums..." else "Search albums, playlists...",
+                    text = if (isSpotifyConnected) "Search albums, songs, playlists..." else "Search albums, playlists...",
                     color = palette.textMuted,
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -679,7 +1146,7 @@ private fun TopSearchPill(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                cursorBrush = SolidColor(palette.textPrimary),
+                cursorBrush = SolidColor(accentColor),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -687,7 +1154,7 @@ private fun TopSearchPill(
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 1.8.dp,
-                color = GrooveColors.SpotifyGreen
+                color = accentColor
             )
         } else if (query.isNotEmpty()) {
             Icon(
@@ -738,126 +1205,39 @@ private fun SettingsCornerButton(
 
 @Composable
 private fun ShelfFilterBar(
+    filters: List<ShelfFilter>,
     selectedFilter: ShelfFilter,
+    accentColor: Color,
     onSelectFilter: (ShelfFilter) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGroovePalette.current
+    val onAccentText = if (accentColor.luminance() > 0.52f) Color(0xFF101012) else Color.White
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .background(palette.surfacePill)
             .border(1.dp, palette.borderSubtle, RoundedCornerShape(999.dp))
+            .horizontalScroll(rememberScrollState())
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        ShelfFilter.entries.forEach { filter ->
+        filters.forEach { filter ->
             val selected = filter == selectedFilter
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (selected) palette.chipSelectedBg else Color.Transparent)
+                    .background(if (selected) accentColor else Color.Transparent)
                     .clickable { onSelectFilter(filter) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .padding(horizontal = 13.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = filter.label.uppercase(),
-                    color = if (selected) palette.chipSelectedText else palette.textSecondary,
+                    color = if (selected) onAccentText else palette.textSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
                     letterSpacing = 0.9.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AlbumInfoGlassCard(
-    album: VinylAlbum,
-    onSpinNow: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val palette = LocalGroovePalette.current
-    val accent = Color(album.accentColor)
-    Row(
-        modifier = Modifier
-            .widthIn(max = 580.dp)
-            .fillMaxWidth()
-            .shadow(20.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
-            .background(palette.surfaceGlassStrong)
-            .border(1.dp, palette.borderStrong, RoundedCornerShape(20.dp))
-            .clickable(onClick = onDismiss)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = album.itemType.label.uppercase(),
-                    color = accent,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = "• ${album.year} • ${album.totalTrackCount} TRACKS • ${formatDurationMs(album.totalDurationMs)}",
-                    color = palette.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp
-                )
-            }
-            Text(
-                text = album.title,
-                color = palette.textPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${album.artist} — ${album.genre}",
-                color = palette.textSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(palette.chipSelectedBg)
-                .clickable(onClick = onSpinNow)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Spin Record",
-                    tint = palette.chipSelectedText,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "SPIN",
-                    color = palette.chipSelectedText,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp
                 )
             }
         }

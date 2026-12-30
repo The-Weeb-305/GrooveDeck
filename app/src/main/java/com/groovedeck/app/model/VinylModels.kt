@@ -16,13 +16,16 @@ enum class PlaybackSource(val label: String) {
 
 enum class VinylItemType(val label: String) {
     ALBUM("Album"),
-    PLAYLIST("Playlist")
+    PLAYLIST("Playlist"),
+    SONG("Song")
 }
 
 enum class ShelfFilter(val label: String) {
     ALL("All"),
     ALBUMS("Albums"),
     PLAYLISTS("Playlists"),
+    RECENT("Recent"),
+    LIKED("Liked"),
     DEMO("Demo")
 }
 
@@ -37,6 +40,61 @@ enum class DemoSynthStyle {
     LOFI_RAIN,
     AMBIENT_DUB
 }
+
+enum class ThemeMode(val label: String) {
+    DARK("Dark"),
+    LIGHT("Light")
+}
+
+enum class VinylStyle(val label: String) {
+    PICTURE_DISC("Picture Disc"),
+    CLASSIC_VINYL("Classic Vinyl")
+}
+
+enum class PlinthSurface(val label: String) {
+    MINIMAL_MATTE("Matte"),
+    DARK_WALNUT("Walnut"),
+    BRUSHED_SILVER("Brushed")
+}
+
+enum class DeskClockMode(val label: String) {
+    OFF("Off"),
+    HOURS_12("12h"),
+    HOURS_24("24h")
+}
+
+enum class SpinSpeedFeel(val label: String, val visualMultiplier: Float) {
+    REALISTIC("Realistic", 1.0f),
+    SLOW_DRIFT("Slow Drift", 0.36f)
+}
+
+enum class SleepTimerOption(val label: String, val durationMs: Long) {
+    OFF("Off", 0L),
+    MIN_15("15m", 15 * 60_000L),
+    MIN_30("30m", 30 * 60_000L),
+    MIN_60("60m", 60 * 60_000L),
+    END_OF_ALBUM("End LP", -1L)
+}
+
+enum class RepeatMode(val label: String, val spotifyApiState: String) {
+    OFF("Off", "off"),
+    ALBUM("Album", "context"),
+    TRACK("Track", "track")
+}
+
+data class DeckSettings(
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val vinylStyle: VinylStyle = VinylStyle.PICTURE_DISC,
+    val plinthSurface: PlinthSurface = PlinthSurface.MINIMAL_MATTE,
+    val hideDemoTracks: Boolean = false,
+    val keepScreenAwake: Boolean = true,
+    val immersiveFullScreen: Boolean = true,
+    val deskClockMode: DeskClockMode = DeskClockMode.HOURS_12,
+    val hapticsEnabled: Boolean = true,
+    val needleDropSfxEnabled: Boolean = true,
+    val autoPlayOnLoad: Boolean = true,
+    val spinSpeedFeel: SpinSpeedFeel = SpinSpeedFeel.REALISTIC
+)
 
 data class VinylTrack(
     val id: String,
@@ -66,7 +124,9 @@ data class VinylAlbum(
     val synthStyle: DemoSynthStyle? = null,
     val tracks: List<VinylTrack>,
     val isDemo: Boolean = true,
-    val totalTrackCount: Int = tracks.size
+    val totalTrackCount: Int = tracks.size,
+    val initialTrackIndex: Int = 0,
+    val rawSpotifyAlbumId: String? = null
 ) {
     val totalDurationMs: Long
         get() = tracks.sumOf { it.durationMs }.coerceAtLeast(1L)
@@ -98,32 +158,19 @@ sealed interface SpotifyConnectionState {
     data class Error(val message: String) : SpotifyConnectionState
 }
 
-enum class ThemeMode(val label: String) {
-    DARK("Dark"),
-    LIGHT("Light")
-}
-
-enum class VinylStyle(val label: String) {
-    PICTURE_DISC("Picture Disc"),
-    CLASSIC_VINYL("Classic Vinyl")
-}
-
-enum class RepeatMode(val label: String, val spotifyApiState: String) {
-    OFF("Off", "off"),
-    ALBUM("Album", "context"),
-    TRACK("Track", "track")
-}
-
 data class TurntableUiState(
     val activeScreen: AppScreen = AppScreen.SHELF,
     val shelfFilter: ShelfFilter = ShelfFilter.ALL,
     val searchQuery: String = "",
-    val themeMode: ThemeMode = ThemeMode.DARK,
-    val vinylStyle: VinylStyle = VinylStyle.PICTURE_DISC,
+    val settings: DeckSettings = DeckSettings(),
     val shelfIndex: Int = 0,
-    val showAlbumInfoOverlay: Boolean = false,
+    val isSleeveFlipped: Boolean = false,
     val playbackSource: PlaybackSource = PlaybackSource.DEMO_ENGINE,
     val allCatalogItems: List<VinylAlbum> = DemoCatalog.items,
+    val recentAlbums: List<VinylAlbum> = emptyList(),
+    val likedSongsAlbum: VinylAlbum? = null,
+    val savedAlbumIds: Set<String> = emptySet(),
+    val upNextQueue: List<VinylTrack> = emptyList(),
     val selectedAlbum: VinylAlbum = DemoCatalog.items.first(),
     val currentTrackIndex: Int = 0,
     val isMotorOn: Boolean = false,
@@ -137,6 +184,8 @@ data class TurntableUiState(
     val volume: Float = 0.82f,
     val isShuffled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
+    val sleepTimerRemainingMs: Long = 0L,
     val selectedDeviceId: String? = null,
     val isScratching: Boolean = false,
     val scratchRate: Float = 0f,
@@ -151,20 +200,51 @@ data class TurntableUiState(
     val showSettingsDialog: Boolean = false,
     val isLoadingSpotifyLibrary: Boolean = false,
     val isSearchingSpotify: Boolean = false,
-    val remoteSearchResults: List<VinylAlbum> = emptyList()
+    val remoteSearchResults: List<VinylAlbum> = emptyList(),
+    val extractedColorsByUrl: Map<String, Pair<Long, Long>> = emptyMap(),
+    val randomSpinNonce: Int = 0
 ) {
+    val themeMode: ThemeMode get() = settings.themeMode
+    val vinylStyle: VinylStyle get() = settings.vinylStyle
+
+    val availableFilters: List<ShelfFilter>
+        get() = buildList {
+            add(ShelfFilter.ALL)
+            add(ShelfFilter.ALBUMS)
+            add(ShelfFilter.PLAYLISTS)
+            if (spotifyState is SpotifyConnectionState.Connected) {
+                add(ShelfFilter.RECENT)
+                add(ShelfFilter.LIKED)
+            }
+            if (!settings.hideDemoTracks) {
+                add(ShelfFilter.DEMO)
+            }
+        }
+
     val visibleShelfItems: List<VinylAlbum>
         get() {
-            val byFilter = when (shelfFilter) {
-                ShelfFilter.ALL -> allCatalogItems
-                ShelfFilter.ALBUMS -> allCatalogItems.filter { it.itemType == VinylItemType.ALBUM }
-                ShelfFilter.PLAYLISTS -> allCatalogItems.filter { it.itemType == VinylItemType.PLAYLIST }
-                ShelfFilter.DEMO -> allCatalogItems.filter { it.isDemo }
+            val baseCatalog = if (settings.hideDemoTracks && spotifyState is SpotifyConnectionState.Connected) {
+                allCatalogItems.filter { !it.isDemo }
+            } else if (settings.hideDemoTracks) {
+                emptyList()
+            } else {
+                allCatalogItems
             }
+
+            val byFilter = when (shelfFilter) {
+                ShelfFilter.ALL -> baseCatalog
+                ShelfFilter.ALBUMS -> baseCatalog.filter { it.itemType == VinylItemType.ALBUM }
+                ShelfFilter.PLAYLISTS -> baseCatalog.filter { it.itemType == VinylItemType.PLAYLIST }
+                ShelfFilter.RECENT -> recentAlbums
+                ShelfFilter.LIKED -> listOfNotNull(likedSongsAlbum)
+                ShelfFilter.DEMO -> if (settings.hideDemoTracks) emptyList() else allCatalogItems.filter { it.isDemo }
+            }
+
             val q = searchQuery.trim()
             if (q.isBlank()) {
-                return byFilter.ifEmpty { allCatalogItems }
+                return byFilter
             }
+
             val localMatches = byFilter.filter { album ->
                 album.title.contains(q, ignoreCase = true) ||
                     album.artist.contains(q, ignoreCase = true) ||
@@ -175,8 +255,10 @@ data class TurntableUiState(
                 return localMatches
             }
             val remoteFiltered = when (shelfFilter) {
-                ShelfFilter.ALL -> remoteSearchResults
-                ShelfFilter.ALBUMS -> remoteSearchResults.filter { it.itemType == VinylItemType.ALBUM }
+                ShelfFilter.ALL, ShelfFilter.RECENT, ShelfFilter.LIKED -> remoteSearchResults
+                ShelfFilter.ALBUMS -> remoteSearchResults.filter {
+                    it.itemType == VinylItemType.ALBUM || it.itemType == VinylItemType.SONG
+                }
                 ShelfFilter.PLAYLISTS -> remoteSearchResults.filter { it.itemType == VinylItemType.PLAYLIST }
                 ShelfFilter.DEMO -> emptyList()
             }
@@ -192,8 +274,34 @@ data class TurntableUiState(
     val currentTrack: VinylTrack?
         get() = selectedAlbum.tracks.getOrNull(currentTrackIndex)
 
+    val nextTrackPreview: VinylTrack?
+        get() = upNextQueue.firstOrNull()
+            ?: selectedAlbum.tracks.getOrNull(currentTrackIndex + 1)
+            ?: if (repeatMode == RepeatMode.ALBUM) selectedAlbum.tracks.firstOrNull() else null
+
     val isActivelyPlaying: Boolean
         get() = isMotorOn && isTonearmOnRecord
+
+    fun resolveAccentArgb(album: VinylAlbum): Long {
+        val url = album.coverUrl
+        if (!url.isNullOrBlank()) {
+            extractedColorsByUrl[url]?.first?.let { return it }
+        }
+        return album.accentColor
+    }
+
+    fun resolveSecondaryArgb(album: VinylAlbum): Long {
+        val url = album.coverUrl
+        if (!url.isNullOrBlank()) {
+            extractedColorsByUrl[url]?.second?.let { return it }
+        }
+        return album.secondaryColor
+    }
+
+    fun isAlbumSavedInSpotify(album: VinylAlbum): Boolean {
+        val rawId = album.rawSpotifyAlbumId ?: album.id.removePrefix("sp-album-")
+        return rawId in savedAlbumIds || album.id in savedAlbumIds
+    }
 }
 
 object DemoCatalog {

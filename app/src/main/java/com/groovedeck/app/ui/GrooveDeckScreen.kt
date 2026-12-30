@@ -4,6 +4,7 @@ import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
@@ -45,6 +47,7 @@ import com.groovedeck.app.ui.theme.GrooveDeckTheme
 import com.groovedeck.app.ui.theme.LocalGroovePalette
 import com.groovedeck.app.viewmodel.TurntableViewModel
 
+@Suppress("DEPRECATION")
 @Composable
 fun GrooveDeckScreen(
     viewModel: TurntableViewModel
@@ -73,6 +76,17 @@ fun GrooveDeckScreen(
         controller.isAppearanceLightStatusBars = !isDark
         controller.isAppearanceLightNavigationBars = !isDark
     }
+
+    val activeAlbum = if (state.activeScreen == AppScreen.TURNTABLE) {
+        state.selectedAlbum
+    } else {
+        state.centeredShelfItem
+    }
+    val activeAccentColor by animateColorAsState(
+        targetValue = Color(state.resolveAccentArgb(activeAlbum)),
+        animationSpec = tween(450),
+        label = "activeGlobalAccent"
+    )
 
     GrooveDeckTheme(isDarkTheme = isDark) {
         val palette = LocalGroovePalette.current
@@ -111,8 +125,11 @@ fun GrooveDeckScreen(
                             onSelectFilter = viewModel::selectShelfFilter,
                             onSearchQueryChange = viewModel::setSearchQuery,
                             onCenteredIndexChanged = viewModel::onShelfIndexChanged,
-                            onToggleAlbumInfo = viewModel::toggleAlbumInfoOverlay,
-                            onDismissAlbumInfo = viewModel::dismissAlbumInfoOverlay,
+                            onToggleSleeveFlip = viewModel::toggleSleeveFlip,
+                            onResetSleeveFlip = viewModel::resetSleeveFlip,
+                            onToggleSaveAlbum = viewModel::toggleSaveAlbum,
+                            onRequestAlbumColors = viewModel::requestAlbumColors,
+                            onRandomSpin = viewModel::triggerRandomSpin,
                             onOpenTurntableForAlbum = viewModel::openTurntableForAlbum,
                             onOpenSettings = viewModel::openSettings,
                             onRefreshSpotify = viewModel::refreshSpotifyLibrary
@@ -145,7 +162,11 @@ fun GrooveDeckScreen(
                             onPitchChange = viewModel::setPitchPercent,
                             onResetPitch = viewModel::resetPitchQuartzLock,
                             onCrackleChange = viewModel::setCrackleLevel,
-                            onSelectTrack = viewModel::selectTrack
+                            onSelectTrack = viewModel::selectTrack,
+                            onToggleSaveAlbum = viewModel::toggleSaveAlbum,
+                            onRequestAlbumColors = viewModel::requestAlbumColors,
+                            onSelectSleepTimer = viewModel::setSleepTimer,
+                            onRefreshQueue = viewModel::refreshUpNextQueue
                         )
                     }
                 }
@@ -165,7 +186,7 @@ fun GrooveDeckScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.surfaceGlassStrong)
-                            .border(1.dp, palette.borderStrong, RoundedCornerShape(999.dp))
+                            .border(1.dp, activeAccentColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
                             .padding(horizontal = 18.dp, vertical = 9.dp)
                     ) {
                         Text(
@@ -181,12 +202,21 @@ fun GrooveDeckScreen(
             if (state.showSettingsDialog) {
                 SpotifySettingsDialog(
                     currentClientId = state.spotifyClientId,
-                    currentThemeMode = state.themeMode,
-                    currentVinylStyle = state.vinylStyle,
+                    settings = state.settings,
+                    accentColor = activeAccentColor,
                     selectedDeviceId = state.selectedDeviceId,
                     spotifyState = state.spotifyState,
                     onSelectThemeMode = viewModel::setThemeMode,
                     onSelectVinylStyle = viewModel::setVinylStyle,
+                    onSelectPlinthSurface = viewModel::setPlinthSurface,
+                    onSelectSpinSpeedFeel = viewModel::setSpinSpeedFeel,
+                    onSelectDeskClockMode = viewModel::setDeskClockMode,
+                    onToggleHideDemoTracks = viewModel::setHideDemoTracks,
+                    onToggleKeepScreenAwake = viewModel::setKeepScreenAwake,
+                    onToggleImmersiveFullScreen = viewModel::setImmersiveFullScreen,
+                    onToggleHaptics = viewModel::setHapticsEnabled,
+                    onToggleNeedleDropSfx = viewModel::setNeedleDropSfxEnabled,
+                    onToggleAutoPlayOnLoad = viewModel::setAutoPlayOnLoad,
                     onSelectDevice = viewModel::selectSpotifyDevice,
                     onRefreshDevices = viewModel::refreshSpotifyDevices,
                     onWakeThisDevice = { viewModel.wakeSpotifyOnThisDevice(context) },

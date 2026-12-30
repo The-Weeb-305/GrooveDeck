@@ -35,6 +35,8 @@ class SpotifyAuthManager(
 
         private val SCOPES = listOf(
             "user-library-read",
+            "user-library-modify",
+            "user-read-recently-played",
             "playlist-read-private",
             "playlist-read-collaborative",
             "user-read-playback-state",
