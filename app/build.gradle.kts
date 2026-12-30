@@ -36,12 +36,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign with debug key by default for easy sideloading if no release keystore is provided
+            // Signed with debug key by default for easy sideloading when no release keystore is configured
             signingConfig = signingConfigs.getByName("debug")
         }
     }

@@ -45,7 +45,7 @@ flowchart LR
 
 ## Installing the Pre-Built APK
 
-1. Download **`GrooveDeck-debug.apk`** from the [Releases](../../releases) page (or build it locally with `./gradlew assembleDebug`).
+1. Download **`GrooveDeck-v1.0.0.apk`** from the [Releases](../../releases) page (or build it locally with `./gradlew assembleRelease`).
 2. Transfer the APK to your Android tablet or phone (Android 8.0 / API 26+).
 3. Open the APK and allow installing from unknown sources when prompted.
 4. Launch **GrooveDeck**—Demo Deck works immediately!
